@@ -2,12 +2,13 @@
 
     uv run cave-rescue --mock --open                   # the simulated cave, live map
     uv run cave-rescue --mock --benchmark 100          # which senses and which brains work
+    uv run cave-rescue --mock --senses hearing+smell   # no eyes: ears and two antennae
     uv run cave-rescue --mock --trace 3                # one cave, step by step, in the terminal
     uv run cave-rescue --watch --open                  # the ESP32 camera only: does it see waving?
     uv run flybrain-bittle ble-run -- uv run cave-rescue --ble BittleC0_SSP --i-have-space --open
 
 Ten times a second: perception turns sensor data into cues (a person waving, calling for help,
-a warm body, a blast, an obstacle) -> the brain fuses them into one bearing and decides
+a warm body, their scent, gas, a blast, an obstacle) -> the brain fuses them into one bearing and decides
 (approach, back away from a blast, clear an obstacle, or search) -> the fly's pursuit circuit
 turns the bearing into a turn rate -> the turn and speed pick one of the robot's gaits.
 
@@ -76,6 +77,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="hidden",
         help="hidden: the person is behind two boulders; open: the boulders are to the side",
     )
+    sim.add_argument(
+        "--gas",
+        choices=["on", "off"],
+        default="on",
+        help="a gas leak near the route (smelled by the hazard sense; the dose counts anyway)",
+    )
     sim.add_argument("--benchmark", type=int, metavar="N", default=0, help="N caves per row")
     sim.add_argument("--trace", type=int, metavar="SEED", default=None, help="print one cave")
 
@@ -130,7 +137,17 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
         from .sim import compare_brains, evaluate, run_cave
 
         if a.trace is not None:
-            print(run_cave(a.trace, senses, True, a.brain, trace=True, hidden=a.scene == "hidden"))
+            print(
+                run_cave(
+                    a.trace,
+                    senses,
+                    True,
+                    a.brain,
+                    trace=True,
+                    hidden=a.scene == "hidden",
+                    hazard=a.gas == "on",
+                )
+            )
         else:
             evaluate(a.benchmark, a.brain)
             compare_brains(a.benchmark, senses, hidden=False)
@@ -216,7 +233,7 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
     if a.mock:
         from .sim import Cave
 
-        cave = Cave(seed, hidden=a.scene == "hidden")
+        cave = Cave(seed, hidden=a.scene == "hidden", hazard=a.gas == "on")
     found_at: float | None = None
     rescues = 0
     info = {
@@ -255,7 +272,7 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                 if new_cave.is_set() or (found_at and now - found_at > FOUND_PAUSE_S):
                     new_cave.clear()
                     seed += 1
-                    cave = Cave(seed, hidden=a.scene == "hidden")
+                    cave = Cave(seed, hidden=a.scene == "hidden", hazard=a.gas == "on")
                     brain = Brain(senses, tools=True, steer=a.brain)
                     found_at = None
                 if found_at is None:
@@ -268,10 +285,15 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                             rescues += 1
                         found_at, gait = now, "up"
                 else:
-                    s, act, gait = Senses(), {"tool": None, "lamp": False}, "up"
+                    s = Senses(odor=(0.0, 0.0), hazard=(0.0, 0.0))
+                    act, gait = {"tool": None, "lamp": False}, "up"
                 legs.want(gait, now)
                 frame.update(cave=cave.snapshot(), seed=seed, light=s.light, sound=s.sound_level)
                 frame["blast"] = s.blast
+                frame["ears"] = [round(cave.left, 3), round(cave.right, 3)]
+                frame["smell"] = [round(v, 3) for v in s.odor]
+                frame["gas"] = [round(v, 3) for v in s.hazard]
+                frame["detour_deg"] = round(math.degrees(brain.detour), 1)
                 frame["range_cm"] = None if s.range_cm is None else round(s.range_cm)
             else:  # --------------------------------------------------------- camera
                 if camera.error:

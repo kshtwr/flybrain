@@ -148,3 +148,41 @@ def thermal_cue(grid, fov_deg=60, delta=4.0, min_pixels=2) -> Cue | None:
 def obstacle_cue(range_cm: float | None, stop_cm: float = 12) -> bool:
     """Range sensor reading in cm (None = nothing seen). True = blocked."""
     return range_cm is not None and range_cm < stop_cm
+
+
+# ---------------------------------------------------------------- hearing and smell
+# Sensor models from demos/disaster-navigation (sim.py), adapted to the cave.
+
+
+def stereo_cue(left: float, right: float, min_level: float = 0.02) -> Cue | None:
+    """Two ears: the louder side gives the direction. ``left``, ``right``: levels 0..1.
+
+    The ear model is ``left = level * (1 + sin(bearing)) / 2`` (and ``1 - sin`` on the right),
+    so ``sin(bearing) = (left - right) / (left + right)``. Like two ears with no head shadow, it
+    cannot tell front from back: a call from behind reads as the mirror bearing in front."""
+    total = left + right
+    if total < min_level:
+        return None
+    s = max(-1.0, min(1.0, (left - right) / total))
+    return Cue("help", math.asin(s), min(1.0, 3.0 * total))
+
+
+class Trend:
+    """Is a smell getting stronger? Compares the mean of the last ``n`` readings with the mean
+    of the ``n`` before them. One nose gives a strength, not a direction, so a direction comes
+    from moving and noticing the change (as fly larvae do)."""
+
+    def __init__(self, n: int = 4):
+        self.n = n
+        self.values: deque = deque(maxlen=2 * n)
+
+    def reset(self) -> None:
+        self.values.clear()
+
+    def add(self, value: float) -> float | None:
+        """Returns the change (new mean - old mean), or None until there are enough readings."""
+        self.values.append(value)
+        if len(self.values) < 2 * self.n:
+            return None
+        v = list(self.values)
+        return float(np.mean(v[self.n :]) - np.mean(v[: self.n]))

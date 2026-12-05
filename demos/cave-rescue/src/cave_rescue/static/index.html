@@ -27,6 +27,7 @@ canvas, #cam { width: 100%; border-radius: var(--r-sm); background: #15171a; dis
   letter-spacing: .12em; text-transform: uppercase; background: var(--surface-low); color: var(--ink); }
 .state.found { background: var(--primary); color: var(--on-primary); }
 .state.retreat { background: var(--amber); color: #000; }
+.state.detour, .state.sniff { background: #b0e040; color: #000; }
 .bars { display: grid; grid-template-columns: 64px 1fr 1fr; gap: 6px 8px; align-items: center; font: 500 12px/1 var(--font-label); }
 .bar { height: 10px; border-radius: 5px; background: var(--surface-low); overflow: hidden; }
 .bar > i { display: block; height: 100%; background: var(--primary); }
@@ -53,7 +54,7 @@ button { font: 600 11px/1 var(--font-label); letter-spacing: .12em; text-transfo
     <canvas id="map" width="800" height="600"></canvas>
     <img id="cam" class="hidden" alt="camera picture">
     <div class="muted" id="legend" style="font-size:13px;margin-top:8px">
-      Dog: blue arrow. Person: red. Boulders: grey (dashed = small enough to grab). Shaded: dark.
+      Dog: blue arrow. Person: red. Boulders: grey (dashed = small enough to grab). Green cloud: gas leak. Shaded: dark.
       Line: where the brain thinks the person is.
     </div>
     <button id="next" class="hidden">Next cave</button>
@@ -69,6 +70,11 @@ button { font: 600 11px/1 var(--font-label); letter-spacing: .12em; text-transfo
         <dt>Cues</dt><dd id="cues">-</dd>
         <dt>Light</dt><dd id="light">-</dd>
         <dt id="extra-k">Sound</dt><dd id="extra">-</dd>
+        <dt class="simonly">Ears L / R</dt><dd class="simonly" id="ears">-</dd>
+        <dt class="simonly">Scent L / R</dt><dd class="simonly" id="smell">-</dd>
+        <dt class="simonly">Gas L / R</dt><dd class="simonly" id="gas">-</dd>
+        <dt class="simonly">Detour</dt><dd class="simonly" id="detour">-</dd>
+        <dt class="simonly">Gas dose</dt><dd class="simonly" id="dose">-</dd>
       </dl>
       <div class="warn" id="warn"></div>
     </div>
@@ -102,6 +108,12 @@ function drawCave(c, targetDeg) {
   for (const [x, y, r, small] of c.obstacles) {
     g.beginPath(); g.arc(px(x), py(y), pm(r), 0, 7); g.fillStyle = "#8a8f96"; g.fill();
     if (small) { g.setLineDash([6, 5]); g.strokeStyle = "#e6e6e6"; g.lineWidth = 2; g.stroke(); g.setLineDash([]); }
+  }
+  if (c.hazard) {
+    const [hx, hy] = c.hazard, r = pm(c.hazard_reach);
+    const grad = g.createRadialGradient(px(hx), py(hy), 0, px(hx), py(hy), r);
+    grad.addColorStop(0, "rgba(176,224,64,.55)"); grad.addColorStop(1, "rgba(176,224,64,0)");
+    g.beginPath(); g.arc(px(hx), py(hy), r, 0, 7); g.fillStyle = grad; g.fill();
   }
   const [rx, ry, th] = c.robot;
   if (c.lamp) { g.beginPath(); g.arc(px(rx), py(ry), pm(1.0), 0, 7); g.fillStyle = "rgba(255,230,140,.12)"; g.fill(); }
@@ -142,6 +154,13 @@ new EventSource("/api/stream").onmessage = (e) => {
   $("light").textContent = f.light + (f.brightness != null ? ` (${f.brightness})` : "") + (f.lamp ? " · lamp on" : "");
   if (sim) { $("extra-k").textContent = "Sound / range"; $("extra").textContent = `${f.sound}${f.blast ? " · BLAST" : ""} / ${f.range_cm == null ? "clear" : f.range_cm + " cm"}`; }
   else { $("extra-k").textContent = "Motion / frames"; $("extra").textContent = `${(100 * f.motion).toFixed(1)} % / ${f.frames}`; }
+  for (const el of document.querySelectorAll(".simonly")) el.classList.toggle("hidden", !sim);
+  if (sim) {
+    const lr = (v) => v ? `${v[0].toFixed(2)} / ${v[1].toFixed(2)}` : "-";
+    $("ears").textContent = lr(f.ears); $("smell").textContent = lr(f.smell); $("gas").textContent = lr(f.gas);
+    $("detour").textContent = deg(f.detour_deg);
+    $("dose").textContent = f.cave.exposure.toFixed(2) + " (concentration-seconds)";
+  }
   bars(f.circuit);
   $("mode").textContent = f.mode; $("brain").textContent = f.brain; $("senses").textContent = f.senses;
   $("rescues").textContent = f.rescues; $("sent").textContent = f.commands_sent;

@@ -19,13 +19,15 @@ from cave_rescue.gaits import Legs, LookAndTurn, choose_gait
 from cave_rescue.perception import (
     Cue,
     SoundAnalyzer,
+    Trend,
     WaveDetector,
     light_level,
     obstacle_cue,
+    stereo_cue,
     thermal_cue,
     voice_like,
 )
-from cave_rescue.sim import run_cave
+from cave_rescue.sim import Cave, run_cave
 
 RNG = np.random.default_rng(0)
 
@@ -103,6 +105,20 @@ def test_thermal_and_obstacle():
     assert obstacle_cue(8) and not obstacle_cue(40) and not obstacle_cue(None)
 
 
+def test_two_ears_give_the_side_of_the_call():
+    left = stereo_cue(0.3, 0.1)
+    assert left is not None and left.kind == "help" and left.bearing > 0  # louder left: left
+    assert stereo_cue(0.1, 0.3).bearing < 0
+    assert abs(stereo_cue(0.2, 0.2).bearing) < 1e-9  # equal: straight ahead (or behind)
+    assert stereo_cue(0.005, 0.005) is None  # between calls
+
+
+def test_trend():
+    t = Trend(n=2)
+    assert [t.add(v) for v in (0.1, 0.1, 0.2)] == [None, None, None]
+    assert t.add(0.3) > 0 and t.add(0.0) < 0
+
+
 # ---------------------------------------------------------------- brain and gaits
 def test_brain_turns_toward_the_cue_and_backs_away_from_a_blast():
     b = Brain("vision")
@@ -110,6 +126,18 @@ def test_brain_turns_toward_the_cue_and_backs_away_from_a_blast():
     assert turns[-1] > 0 and b.state == "approach"
     assert b.last_out.dna02_left > b.last_out.dna02_right  # left DNa02 drives a left turn
     assert b.decide(Senses(blast=True))["speed"] < 0 and b.state == "retreat"
+
+
+def test_brain_bends_away_from_gas_and_sniffs_toward_the_scent():
+    b = Brain("full")
+    b.mem = (0.0, 0)  # the person is straight ahead
+    for _ in range(5):
+        b.decide(Senses(hazard=(0.05, 0.30)))  # gas stronger on the right
+    assert b.detour > 0.3 and b.state == "detour"  # bends left (+)
+    assert b.decide(Senses(hazard=(0.7, 0.7)))["speed"] < 0  # too much gas: backs out
+    b = Brain("smell")
+    turns = [b.decide(Senses(odor=(0.42, 0.40)))["turn"] for _ in range(3)]
+    assert b.state == "sniff" and turns[-1] > 0  # scent stronger on the left: turns left
 
 
 def test_gaits():
@@ -149,7 +177,34 @@ def test_the_fly_circuit_finds_the_person(hidden):
 
 
 def test_shuffled_wiring_does_not():
-    assert not any(run_cave(s, "full", True, "rewired", hidden=False)[0] for s in range(5))
+    # with sight and hearing, which the circuit steers by (following a scent is plain code)
+    assert not any(
+        run_cave(s, "vision+hearing", True, "rewired", hidden=False)[0] for s in range(5)
+    )
+
+
+def test_smell_flows_around_boulders():
+    c = Cave(0, hazard=False)
+    o = c.obst[0]
+    behind = (o["x"] - o["r"] - 0.05, o["y"])  # just in front of a boulder, person beyond it
+    beside = (o["x"] - o["r"] - 0.05, o["y"] + 0.5)
+    straight_behind = math.hypot(c.person[0] - behind[0], c.person[1] - behind[1])
+    walk = -3.0 * math.log(c._sample(c.odor_field, *behind))
+    assert walk > straight_behind  # the scent goes round the rock, so it is weaker there
+    assert c._sample(c.odor_field, *beside) > 0
+
+
+@pytest.mark.parametrize("mode", ["hearing", "smell", "hearing+smell"])
+def test_hearing_and_smell_each_find_the_person(mode):
+    assert all(run_cave(s, mode, True, "connectome")[0] for s in range(4))
+
+
+def test_hazard_smell_cuts_the_gas_dose():
+    seeds = range(8)
+    off = [run_cave(s, "full-no-hazard") for s in seeds]
+    on = [run_cave(s, "full") for s in seeds]
+    assert all(r[0] for r in on)
+    assert np.mean([r[4] for r in on]) < 0.3 * np.mean([r[4] for r in off])
 
 
 def test_runs_on_the_simulator():

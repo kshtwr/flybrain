@@ -2,7 +2,7 @@
 
 | Demo | What it shows |
 |---|---|
-| [cave-rescue](cave-rescue/README.md) | A Bittle searches a cave for a person waving for help; the fly's pursuit circuit steers it toward the cue. The simulated cave has every sense (camera, microphone, thermal, range, claw) and a blast to back away from; on the robot the XIAO ESP32-S3 camera looks for waving. Simulated: `uv run cave-rescue --mock --open` |
+| [cave-rescue](cave-rescue/README.md) | A Bittle searches a cave for a person waving for help; the fly's pursuit circuit steers it toward the cue. The simulated cave has every sense (camera, hearing, thermal, target smell, hazard smell, range, claw), a gas leak to go around and a blast to back away from; on the robot the XIAO ESP32-S3 camera looks for waving. Simulated: `uv run cave-rescue --mock --open` |
 | [fly-compass](fly-compass/README.md) | A connectome model of the fly head-direction ring keeps a Bittle X's head (and arm) pointing one way, anchored by the IMU yaw as a landmark cue; a blindfold removes the cue to test what the circuit holds on its own. Runs with a simulated robot: `uv run fly-compass --mock` |
 | [fly-escape](fly-escape/README.md) | A connectome model of the fly's looming-escape circuit, fed by an infrared proximity sensor, makes the dog walk back from an approaching hand; compared live against rewired and random wirings and two simple thresholds. Simulated: `uv run fly-escape --mock --i-have-space` |
 | [fly-escape-onboard](fly-escape-onboard/README.md) | The same escape circuit running on the robot's own board (firmware module `E`): the robot decides by itself, the laptop only listens and draws the robot's sensor, giant fibres and decisions. Simulated: `uv run fly-escape-onboard --mock --open` |

@@ -14,7 +14,7 @@ import math
 from dataclasses import dataclass, field
 from typing import ClassVar
 
-from .perception import obstacle_cue, wrap
+from .perception import Trend, obstacle_cue, wrap
 
 DT = 0.1  # seconds per decision (10 a second)
 MAX_TURN_TICK = 0.3  # rad per decision, the most one tick may turn (~170 deg/s)
@@ -70,17 +70,29 @@ class Senses:
     blast: bool = False
     range_cm: float | None = None
     obstacle_small: bool = True
+    odor: tuple[float, float] | None = None  # target smell 0..1 at (left, right) antenna
+    hazard: tuple[float, float] | None = None  # hazard smell 0..1 at (left, right) antenna
+
+
+SENSES = ("wave", "help", "warm", "smell", "hazard")  # waving, hearing, heat, two smells
 
 
 class Brain:
     WEIGHTS: ClassVar[dict[str, float]] = {"help": 1.0, "wave": 1.0, "warm": 1.2}
     MODES: ClassVar[dict[str, set[str]]] = {
-        "full": {"help", "wave", "warm"},
+        "full": set(SENSES),
+        "full-no-hazard": set(SENSES) - {"hazard"},
         "vision": {"wave"},
-        "audio": {"help"},
+        "hearing": {"help"},
         "thermal": {"warm"},
-        "vision+audio": {"wave", "help"},
+        "smell": {"smell"},
+        "vision+hearing": {"wave", "help"},
+        "hearing+smell": {"help", "smell", "hazard"},
     }
+    HAZARD_BACK = 0.6  # hazard smell this strong: back out
+    HAZARD_TURN = 0.03  # this strong: bend the path away from the stronger side
+    DETOUR_STEP, DETOUR_MAX = 0.12, 1.6  # rad added per tick, and at most
+    DETOUR_DECAY = 0.97  # per tick in clear air
 
     def __init__(self, mode: str = "full", tools: bool = True, steer: str = "connectome"):
         if mode not in self.MODES:
@@ -91,12 +103,32 @@ class Brain:
         self.freeze, self.mem, self.hd, self.scan_dir, self.t = 0, None, 0.0, 1, 0
         self.last_out = None  # the circuit's last output (DNa02 rates etc.), for the dashboard
         self.state = "search"
+        self.odor_trend = Trend()
+        self.detour = 0.0  # rad added to the target's bearing to go around a hazard
+        self.casting = 0  # ticks left of a turn while sniffing
 
     def steer(self, bearing: float | None) -> float:
         """Turn per tick (rad) toward ``bearing`` (rad, + = left), from the pursuit circuit."""
         out = self.steerer.step(bearing, DT)
         self.last_out = out
         return max(-MAX_TURN_TICK, min(MAX_TURN_TICK, out.turn * DT))
+
+    def _hazard(self, s: Senses) -> bool:
+        """Update the detour from the hazard smell; True if the dog must back out now.
+
+        Two antennae say which side the gas is stronger on: while there is gas, bend the path
+        further away from that side; once the air is clear, slowly straighten out."""
+        if "hazard" not in self.use or s.hazard is None:
+            return False
+        left, right = s.hazard
+        level = (left + right) / 2
+        if level >= self.HAZARD_TURN:
+            away = 1 if right > left else -1  # gas stronger on the right: bend left (+)
+            d = self.detour + away * self.DETOUR_STEP
+            self.detour = max(-self.DETOUR_MAX, min(self.DETOUR_MAX, d))
+        elif level < self.HAZARD_TURN / 2:
+            self.detour *= self.DETOUR_DECAY
+        return level >= self.HAZARD_BACK
 
     def decide(self, s: Senses, heading: float | None = None) -> dict:
         """Returns dict: turn (rad/tick), speed (-1..1), tool (None|'grab'|'push'), lamp (bool).
@@ -109,6 +141,8 @@ class Brain:
         a = {"turn": 0.0, "speed": 0.0, "tool": None, "lamp": s.light == "dark"}
         if s.blast and self.freeze == 0:  # NEGATIVE stimulus: back away
             self.freeze = 8
+        if self._hazard(s) and self.freeze == 0:  # too much gas: back out, then go around
+            self.freeze = 4
         if self.freeze > 0:
             self.freeze -= 1
             a["speed"] = -0.8
@@ -130,12 +164,28 @@ class Brain:
             self.steer(None)
             self.state = "clear"
             return a
+        odor = s.odor if "smell" in self.use else None
+        level = None if odor is None else (odor[0] + odor[1]) / 2
+        change = None if level is None else self.odor_trend.add(level)
         if have:
-            bearing = wrap(self.mem[0] - self.hd)
+            bearing = wrap(self.mem[0] - self.hd + self.detour)
             a["turn"] = self.steer(bearing)
             near = abs(bearing) < 0.35
             a["speed"] = (1.0 if near else 0.3) * (0.7 if s.sound_level == "loud" else 1.0)
-            self.state = "approach"
+            self.state = "detour" if abs(self.detour) > 0.2 else "approach"
+        elif level is not None and level > 0.01:  # sniff: toward the stronger antenna
+            self.steer(None)
+            if self.casting > 0:  # it got weaker: turning round
+                self.casting -= 1
+                a["turn"], a["speed"] = 0.25 * self.scan_dir, 0.1
+            elif change is not None and change < 0:
+                self.casting = 6
+                self.odor_trend.reset()
+            else:
+                side = (odor[0] - odor[1]) / (odor[0] + odor[1])  # + = stronger on the left
+                turn = max(-0.25, min(0.25, 10 * side)) + 0.1 * self.detour
+                a["turn"], a["speed"] = turn, 0.8
+            self.state = "sniff"
         else:  # nothing known: sweep and creep
             self.steer(None)
             if self.t % 40 == 0:
