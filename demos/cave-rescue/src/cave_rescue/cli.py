@@ -270,6 +270,7 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
     heading = 0.0
     last_tick = time.monotonic()
     last_width = 0.0  # how wide the target was when last seen (share of the picture)
+    last_print = 0.0
     looker = LookAndTurn()
     cave = None
     seed = a.seed
@@ -392,6 +393,20 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                     else [seen.label, round(seen.score, 2), round(seen.width, 2)]
                 )
                 legs.want(gait, now)
+                if now - last_print >= 1.0:  # one line a second: why it does what it does
+                    last_print = now
+                    sees = (
+                        f"{seen.label} {seen.score:.2f} at {math.degrees(seen.cue.bearing):+.0f} deg"
+                        f" width {seen.width:.2f}"
+                        if seen is not None and cues
+                        else ("BLIND (camera down)" if blind else "nothing")
+                    )
+                    why = "found (close)" if close else brain.state
+                    print(
+                        f"{now - t0:6.1f}s  sees: {sees:42s} brain: {why:13s} "
+                        f"gait: {gait:4s} running: {legs.current}",
+                        flush=True,
+                    )
                 frame.update(light=light, brightness=None if bright is None else round(bright))
                 frame.update(motion=round(wave.motion, 3), frames=camera.frames)
                 if camera.frames == 0 and now - t0 > 8:

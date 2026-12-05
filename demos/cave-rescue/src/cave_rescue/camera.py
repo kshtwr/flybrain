@@ -124,7 +124,9 @@ class XiaoCamera:
         self._thread = threading.Thread(target=self._run, daemon=True, name="xiao-camera")
         self._thread.start()
 
-    GIVE_UP_S = 10.0  # camera gone this long: report an error (the loop then stops)
+    # Camera gone: keep waiting (the robot stands, blind) and say so every few seconds, so a
+    # loose cable can be plugged back in without restarting the run.
+    REMIND_S = 5.0
 
     def _run(self) -> None:
         import serial  # pyserial
@@ -140,12 +142,11 @@ class XiaoCamera:
                 data = self.ser.read(max(1, self.ser.in_waiting or 0))
                 lost_at = None
             except Exception as e:  # noqa: BLE001 - a pulled cable must not crash the loop
-                if lost_at is None:
-                    lost_at = time.monotonic()
-                    print(f"camera cable: {e}; waiting for it to come back", flush=True)
-                if time.monotonic() - lost_at > self.GIVE_UP_S:
-                    self.error = f"camera cable: {e} (gone for {self.GIVE_UP_S:.0f} s)"
-                    return
+                t = time.monotonic()
+                if lost_at is None or t - lost_at > self.REMIND_S:
+                    gone = "" if lost_at is None else " (still gone: check the cable at both ends)"
+                    lost_at = t
+                    print(f"camera cable: {e}; waiting for it to come back{gone}", flush=True)
                 try:
                     if self.ser is not None:
                         self.ser.close()
