@@ -1,0 +1,140 @@
+"""The XIAO ESP32-S3 Sense camera on its USB cable.
+
+It runs ``firmware/xiao-esp32s3/cave_cam``, which writes every frame to the USB serial port as
+
+    FRAME <n>\\n<n bytes of JPEG>
+
+and nothing else (text lines starting with ``#`` are its own messages, printed here). The
+laptop keeps the newest frame and turns it into a grayscale array for the perception code.
+"""
+
+from __future__ import annotations
+
+import io
+import threading
+import time
+
+import numpy as np
+
+ESPRESSIF_VID = 0x303A  # the ESP32-S3's own USB port
+MAX_FRAME = 200_000
+
+
+class FrameParser:
+    """Bytes in, whole JPEG frames out. Skips anything it does not understand."""
+
+    def __init__(self):
+        self.buf = bytearray()
+        self.need: int | None = None
+        self.messages: list[str] = []
+
+    def feed(self, data: bytes) -> list[bytes]:
+        self.buf += data
+        out = []
+        while True:
+            if self.need is None:
+                nl = self.buf.find(b"\n")
+                if nl < 0:
+                    if len(self.buf) > 4096:  # no header in sight: drop the junk
+                        del self.buf[:-16]
+                    return out
+                line = bytes(self.buf[:nl]).strip()
+                del self.buf[: nl + 1]
+                if line.startswith(b"FRAME "):
+                    try:
+                        n = int(line[6:])
+                    except ValueError:
+                        continue
+                    if 0 < n <= MAX_FRAME:
+                        self.need = n
+                elif line.startswith(b"#"):
+                    self.messages.append(line.decode("utf-8", "replace"))
+            else:
+                if len(self.buf) < self.need:
+                    return out
+                frame = bytes(self.buf[: self.need])
+                del self.buf[: self.need]
+                self.need = None
+                if frame[:2] == b"\xff\xd8":  # a JPEG starts so
+                    out.append(frame)
+
+
+def find_camera_port(skip: tuple[str | None, ...] = ()) -> str | None:
+    """The first serial port with Espressif's USB id (the XIAO's own USB port)."""
+    from serial.tools import list_ports
+
+    for p in list_ports.comports():
+        if p.vid == ESPRESSIF_VID and p.device not in skip:
+            return p.device
+    return None
+
+
+def usb_ports() -> list[str]:
+    from serial.tools import list_ports
+
+    return [p.device for p in list_ports.comports() if p.vid is not None]
+
+
+def to_gray(jpeg: bytes, rotate: int = 0) -> np.ndarray:
+    """JPEG -> 2-D uint8 array, turned ``rotate`` degrees clockwise."""
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(jpeg)).convert("L")
+    if rotate:
+        img = img.rotate(-rotate, expand=True)
+    return np.asarray(img)
+
+
+class XiaoCamera:
+    """Reads frames in its own thread; ``latest()`` gives the newest one."""
+
+    def __init__(self, port: str, baud: int = 921600):
+        self.port, self.baud = port, baud
+        self.parser = FrameParser()
+        self.lock = threading.Lock()
+        self.jpeg: bytes | None = None
+        self.t = 0.0
+        self.frames = 0
+        self.error: str | None = None
+        self.ser = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        import serial  # pyserial
+
+        self.ser = serial.Serial(self.port, self.baud, timeout=0.05)
+        self._thread = threading.Thread(target=self._run, daemon=True, name="xiao-camera")
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                data = self.ser.read(max(1, self.ser.in_waiting or 0))
+            except Exception as e:  # noqa: BLE001 - a pulled cable must not crash the loop
+                self.error = f"camera cable: {e}"
+                return
+            if data:
+                self.feed(data, time.monotonic())
+
+    def feed(self, data: bytes, t: float) -> None:
+        for frame in self.parser.feed(data):
+            with self.lock:
+                self.jpeg, self.t = frame, t
+                self.frames += 1
+        while self.parser.messages:
+            print(f"camera says: {self.parser.messages.pop(0)}", flush=True)
+
+    def latest(self) -> tuple[bytes | None, float]:
+        with self.lock:
+            return self.jpeg, self.t
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(1.0)
+        if self.ser is not None:
+            try:
+                self.ser.close()
+            except Exception:  # noqa: BLE001, S110 - best effort on the way out
+                pass
