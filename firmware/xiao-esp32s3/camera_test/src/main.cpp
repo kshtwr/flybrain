@@ -56,6 +56,11 @@ static String wifi_addr;
 #define PCLK_GPIO_NUM 13
 
 static const uint8_t MAGIC[4] = {'F', 'R', 'M', '!'};
+// The laptop's control loop uses 10 pictures a second; capping the rate saves power, which
+// matters on a long USB cable (the board froze or dropped off USB at full rate).
+#define MAX_FPS 15
+// No picture from the camera for this long: restart the board (the laptop reconnects).
+#define STALL_RESTART_MS 3000
 static bool camera_ok = false;
 static esp_err_t init_err = ESP_OK;
 
@@ -79,7 +84,7 @@ static bool start_camera() {
   c.pin_sccb_scl = SIOC_GPIO_NUM;
   c.pin_pwdn = PWDN_GPIO_NUM;
   c.pin_reset = RESET_GPIO_NUM;
-  c.xclk_freq_hz = 20000000;
+  c.xclk_freq_hz = 10000000;  // half the usual clock: less power, still ~15 fps at QVGA
   c.pixel_format = PIXFORMAT_JPEG;
   c.frame_size = FRAMESIZE_QVGA;  // 320x240: small enough for USB at a good frame rate
   c.jpeg_quality = 12;
@@ -147,12 +152,22 @@ void loop() {
     delay(2000);
     return;
   }
+  static uint32_t last_ok = millis(), last_frame = 0;
+  uint32_t since = millis() - last_frame;
+  if (since < 1000 / MAX_FPS) delay(1000 / MAX_FPS - since);
+  last_frame = millis();
   camera_fb_t *fb = esp_camera_fb_get();
   if (!fb) {
     Serial.println("# frame capture failed");
+    if (millis() - last_ok > STALL_RESTART_MS) {
+      Serial.println("# camera stalled: restarting");
+      delay(50);
+      ESP.restart();
+    }
     delay(100);
     return;
   }
+  last_ok = millis();
   uint32_t n = fb->len;
   if (Serial) {  // a laptop on the USB cable
     Serial.write(MAGIC, 4);

@@ -155,7 +155,8 @@ def circuit_info(brain: Brain) -> dict:
 def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
     a = build_parser().parse_args(argv)
     real_robot = a.port is not None or a.ble is not None
-    senses = a.senses or ("full" if a.mock else "vision")
+    # with a named target the wave detector only adds noise (people moving in the background)
+    senses = a.senses or ("full" if a.mock else ("object" if a.target else "vision"))
 
     if a.benchmark or a.trace is not None:
         if not a.mock:
@@ -271,7 +272,9 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
     last_tick = time.monotonic()
     last_width = 0.0  # how wide the target was when last seen (share of the picture)
     last_print = 0.0
-    looker = LookAndTurn()
+    # searching: the wave detector needs the robot to stand still and look for 3 s; the object
+    # detector sees while moving, so a short look is enough
+    looker = LookAndTurn(look_s=1.0 if a.target else 3.0)
     cave = None
     seed = a.seed
     if a.mock:

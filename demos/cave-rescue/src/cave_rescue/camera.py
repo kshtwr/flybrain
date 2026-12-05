@@ -132,6 +132,7 @@ class XiaoCamera:
         import serial  # pyserial
 
         lost_at = None
+        last_data = time.monotonic()
         while not self._stop.is_set():
             try:
                 if self.ser is None:  # the XIAO restarted or the cable came loose: find it again
@@ -140,6 +141,11 @@ class XiaoCamera:
                     self.port, self.parser = port, FrameParser()
                     print(f"camera back on {port}", flush=True)
                 data = self.ser.read(max(1, self.ser.in_waiting or 0))
+                if data:
+                    last_data = time.monotonic()
+                elif time.monotonic() - last_data > 3.0:  # port open but silent: reopen it
+                    last_data = time.monotonic()
+                    raise OSError("no pictures for 3 s")
                 lost_at = None
             except Exception as e:  # noqa: BLE001 - a pulled cable must not crash the loop
                 t = time.monotonic()

@@ -85,6 +85,7 @@ class Brain:
         "full": set(SENSES),
         "full-no-hazard": set(SENSES) - {"hazard"},
         "vision": {"wave", "see"},
+        "object": {"see"},  # only the target found by name (--target): no wave detector
         "hearing": {"help"},
         "thermal": {"warm"},
         "smell": {"smell"},
