@@ -107,7 +107,7 @@ is the next step.
 passed (identify, IMU, joints). Its yaw read +2314 degrees lying still, so the brain counts up its
 own turn commands instead of using the IMU heading.
 
-**Not yet run**: the camera firmware (written, not compiled or flashed), the camera path on real
+**Not yet run**: the camera firmware (compiles, not yet flashed), the camera path on real
 pictures, and the robot walking under this demo. The camera path has been run only on synthetic
 frames in the tests (a hand waving on the left made the robot turn left).
 

@@ -9,7 +9,7 @@ FRAME <n>\n<n bytes of JPEG>
 and its own messages as lines starting with `#`. [`demos/cave-rescue`](../../../demos/cave-rescue/README.md)
 reads it (`src/cave_rescue/camera.py`).
 
-**Status: written, not yet compiled or flashed.** The pin map is Seeed's `CAMERA_MODEL_XIAO_ESP32S3`.
+**Status (2026-12-05): compiles with esp32 core 3.3.12 (353 KB, no warnings); not yet flashed or run.** The pin map is Seeed's `CAMERA_MODEL_XIAO_ESP32S3`.
 
 ## Flash it (Arduino IDE)
 
@@ -21,8 +21,8 @@ Or with `arduino-cli`:
 
 ```bash
 arduino-cli core install esp32:esp32
-arduino-cli compile --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi,CDCOnBoot=cdc firmware/xiao-esp32s3/cave_cam
-arduino-cli upload  --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi,CDCOnBoot=cdc -p /dev/cu.usbmodemXXXX firmware/xiao-esp32s3/cave_cam
+arduino-cli compile --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi firmware/xiao-esp32s3/cave_cam
+arduino-cli upload  --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi -p /dev/cu.usbmodemXXXX firmware/xiao-esp32s3/cave_cam
 ```
 
 Check it: `uv run cave-rescue --watch --open` shows the picture and the brightness.
