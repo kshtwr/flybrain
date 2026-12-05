@@ -65,7 +65,7 @@ class ObjectFinder:
                     out["label"] = f"{best[5]} {best[4]:.2f}"
         if best is None:
             return None
-        x0, y0, x1, y1, score, _ = best
+        x0, y0, x1, y1, _, _ = best
         w_img = img.width
         x_c = 0.5 * (x0 + x1)
         bearing = (w_img / 2 - x_c) / w_img * a.camera_fov  # + = left, as in vision.py

@@ -86,7 +86,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="grove: Grove Vision AI V2 in the mouth (default); xiao: XIAO ESP32-S3 Sense "
         "running firmware/xiao-esp32s3/camera_test",
     )
-    cam.add_argument("--camera-port", default="", help="the camera's serial port (default: probe)")
+    cam.add_argument(
+        "--camera-port",
+        default="",
+        help="the camera's serial port (default: probe); with --camera xiao also "
+        "tcp://192.168.4.1:8888 for the XIAO over WiFi (join its network flybrain-cam first)",
+    )
     cam.add_argument("--camera-cmd", choices=["sample", "invoke"], default="sample")
     cam.add_argument("--camera-fov", type=float, default=60.0)
     cam.add_argument(
@@ -320,6 +325,10 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
             from .sim import SimCamera, SimWorld
 
             camera = SimCamera(SimWorld(seed=a.seed), lambda: sent_gait[0], rotate=a.rotate)
+        elif a.camera == "xiao" and a.camera_port.startswith("tcp://"):
+            from .camera import XiaoFrameReader, XiaoTcpCamera
+
+            camera = XiaoTcpCamera(a.camera_port, XiaoFrameReader())  # over WiFi
         elif a.camera == "xiao":
             from .camera import XiaoCamera, XiaoFrameReader, find_xiao_port
 

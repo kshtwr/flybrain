@@ -1,12 +1,37 @@
 // Camera test for the XIAO ESP32-S3 Sense.
 //
-// Takes JPEG pictures and sends them to the laptop over the USB cable, framed as:
+// Takes JPEG pictures and sends them to the laptop over the USB cable AND over WiFi, framed as:
 //   "FRM!" magic (4 bytes) | length (uint32, little-endian) | JPEG bytes
-// Text lines starting with "# " are status messages (boot, errors, frame rate).
+// Text lines starting with "# " are status messages (boot, errors, frame rate) on USB.
 // viewer.py on the laptop shows the frames in a browser.
+//
+// WiFi: by default the XIAO makes its own network (WIFI_AP_SSID / WIFI_AP_PASS); join it from
+// the laptop and read tcp://192.168.4.1:8888 (one reader at a time). To use a phone hotspot or
+// another network instead, set WIFI_SSID / WIFI_PASS below: the XIAO then joins it and prints
+// its address on USB ("# wifi: ...").
 
 #include <Arduino.h>
 #include "esp_camera.h"
+#include <WiFi.h>
+
+// ---- WiFi ------------------------------------------------------------------------------------
+// To join an existing network (e.g. a phone hotspot, 2.4 GHz only), put
+//   #define WIFI_SSID "name"
+//   #define WIFI_PASS "password"
+// in src/wifi_secrets.h (git ignores it, so the password stays on this computer).
+#if __has_include("wifi_secrets.h")
+#include "wifi_secrets.h"
+#endif
+#ifndef WIFI_SSID
+#define WIFI_SSID ""
+#define WIFI_PASS ""
+#endif
+#define WIFI_AP_SSID "flybrain-cam"  // otherwise the XIAO makes this network
+#define WIFI_AP_PASS "flybrain123"   // at least 8 characters
+#define TCP_PORT 8888
+static WiFiServer server(TCP_PORT);
+static WiFiClient client;
+static String wifi_addr;
 
 // XIAO ESP32-S3 Sense camera pins (Seeed wiki).
 #define PWDN_GPIO_NUM -1
@@ -61,8 +86,29 @@ static bool start_camera() {
   return init_err == ESP_OK;
 }
 
+static void start_wifi() {
+  WiFi.setSleep(false);  // power saving adds 100+ ms gaps to the stream
+  if (strlen(WIFI_SSID) > 0) {
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(250);
+    wifi_addr = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("");
+    if (wifi_addr.length() == 0) Serial.printf("# wifi: could not join %s\n", WIFI_SSID);
+  }
+  if (wifi_addr.length() == 0) {
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASS);
+    wifi_addr = WiFi.softAPIP().toString();
+    Serial.printf("# wifi: network %s (password %s)\n", WIFI_AP_SSID, WIFI_AP_PASS);
+  }
+  server.begin();
+  server.setNoDelay(true);
+  Serial.printf("# wifi: frames at tcp://%s:%d\n", wifi_addr.c_str(), TCP_PORT);
+}
+
 void setup() {
   Serial.setTxBufferSize(16384);
+  Serial.setTxTimeoutMs(0);  // never block on USB when no laptop is plugged in
   Serial.begin(115200);
   delay(1500);  // let the host open the port
   Serial.printf("# flybrain xiao camera_test, psram=%s\n", psramFound() ? "yes" : "no");
@@ -73,6 +119,7 @@ void setup() {
   } else {
     Serial.printf("# camera init FAILED: 0x%x\n", init_err);
   }
+  start_wifi();
 }
 
 void loop() {
@@ -90,13 +137,30 @@ void loop() {
     return;
   }
   uint32_t n = fb->len;
-  Serial.write(MAGIC, 4);
-  Serial.write((uint8_t *)&n, 4);
-  Serial.write(fb->buf, fb->len);
+  if (Serial) {  // a laptop on the USB cable
+    Serial.write(MAGIC, 4);
+    Serial.write((uint8_t *)&n, 4);
+    Serial.write(fb->buf, fb->len);
+  }
+  if (!client || !client.connected()) {
+    WiFiClient c = server.available();  // a new reader replaces the old one
+    if (c) {
+      client = c;
+      client.setNoDelay(true);
+      Serial.printf("# wifi: reader %s connected\n", client.remoteIP().toString().c_str());
+    }
+  }
+  if (client && client.connected()) {
+    uint8_t hdr[8];
+    memcpy(hdr, MAGIC, 4);
+    memcpy(hdr + 4, &n, 4);
+    if (client.write(hdr, 8) != 8 || client.write(fb->buf, fb->len) != fb->len) client.stop();
+  }
   esp_camera_fb_return(fb);
   frames++;
   if (millis() - t0 >= 5000) {
-    Serial.printf("# %.1f fps\n", frames * 1000.0 / (millis() - t0));
+    Serial.printf("# %.1f fps, wifi reader %s\n", frames * 1000.0 / (millis() - t0),
+                  client && client.connected() ? "on" : "off");
     frames = 0;
     t0 = millis();
   }

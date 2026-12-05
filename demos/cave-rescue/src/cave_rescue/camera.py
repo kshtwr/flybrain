@@ -155,3 +155,68 @@ class XiaoCamera:
                 self.ser.close()
             except Exception:  # noqa: BLE001, S110 - best effort on the way out
                 pass
+
+
+class TcpCamera(XiaoCamera):
+    """The same frames over WiFi: ``tcp://HOST:PORT`` (camera_test serves tcp://192.168.4.1:8888
+    on its own network "flybrain-cam"). Reconnects if the link drops."""
+
+    def __init__(self, url: str):
+        super().__init__(url)
+        hostport = url.split("://", 1)[1]
+        host, _, port = hostport.rpartition(":")
+        self.host, self.tcp_port = host, int(port)
+        self.sock = None
+
+    def _connect(self):
+        import socket
+
+        s = socket.create_connection((self.host, self.tcp_port), timeout=3)
+        s.settimeout(0.5)
+        return s
+
+    def start(self) -> None:
+        self.sock = self._connect()  # fail early (OSError) if the camera is not there
+        self._thread = threading.Thread(target=self._run, daemon=True, name="xiao-wifi")
+        self._thread.start()
+
+    def _run(self) -> None:
+
+        last_data = time.monotonic()
+        while not self._stop.is_set():
+            try:
+                if self.sock is None:
+                    self.sock = self._connect()
+                    self.parser = FrameParser()
+                    last_data = time.monotonic()
+                data = self.sock.recv(65536)
+                if not data:
+                    raise ConnectionError("camera closed the connection")
+                last_data = time.monotonic()
+                self.feed(data, last_data)
+                self.error = None
+            except TimeoutError:
+                if time.monotonic() - last_data > 3:  # silent link: start again
+                    self._drop("no pictures for 3 s")
+            except OSError as e:
+                self._drop(str(e))
+
+    def _drop(self, why: str) -> None:
+        print(f"camera WiFi: {why}; reconnecting", flush=True)
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        self.sock = None
+        self._stop.wait(1.0)
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(1.5)
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass

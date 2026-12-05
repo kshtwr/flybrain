@@ -87,7 +87,12 @@ def build_parser() -> argparse.ArgumentParser:
     sim.add_argument("--trace", type=int, metavar="SEED", default=None, help="print one cave")
 
     cam = p.add_argument_group("camera (XIAO ESP32-S3 Sense on USB)")
-    cam.add_argument("--camera-port", default="", help="its serial port (default: found by id)")
+    cam.add_argument(
+        "--camera-port",
+        default="",
+        help="its serial port (default: found by id), or tcp://192.168.4.1:8888 for the XIAO "
+        "over WiFi (camera_test firmware; join its network flybrain-cam first)",
+    )
     cam.add_argument("--camera-fov", type=float, default=60.0, help="degrees across the image")
     cam.add_argument(
         "--rotate",
@@ -194,6 +199,10 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
         print(f"{NAME}: observe only: add --i-have-space to let the robot walk", flush=True)
 
     # ---- the camera (not in the simulator: the cave hands the brain its cues directly)
+    if camera is None and not a.mock and a.camera_port.startswith("tcp://"):
+        from .camera import TcpCamera
+
+        camera = TcpCamera(a.camera_port)  # the XIAO over WiFi
     if camera is None and not a.mock:
         from .camera import XiaoCamera, find_camera_port, usb_ports
 
