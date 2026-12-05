@@ -16,6 +16,17 @@ import math
 
 from .brain import DT
 
+# How fast each gait turns the robot, deg/s, + = left. ASSUMED, not measured on the robot (the
+# same numbers as dog-follow's simulator): used to keep track of the robot's heading while the
+# camera is down, so a remembered target stays put in the room as the robot turns.
+TURN_RATE_DEG_S = {"vtL": 45.0, "vtR": -45.0, "wkL": 25.0, "wkR": -25.0}
+
+
+def heading_step(gait: str, dt: float) -> float:
+    """Radians the robot turns in ``dt`` seconds while running ``gait`` (+ = left)."""
+    return math.radians(TURN_RATE_DEG_S.get(gait, 0.0)) * dt
+
+
 URGENT = ("up", "bkF")  # stopping and backing away from a blast never wait
 MIRROR = {"vtL": "vtR", "vtR": "vtL", "wkL": "wkR", "wkR": "wkL"}
 

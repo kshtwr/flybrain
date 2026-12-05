@@ -72,6 +72,7 @@ class Senses:
     obstacle_small: bool = True
     odor: tuple[float, float] | None = None  # target smell 0..1 at (left, right) antenna
     hazard: tuple[float, float] | None = None  # hazard smell 0..1 at (left, right) antenna
+    blind: bool = False  # the camera is down (no pictures), not merely seeing nothing
 
 
 SENSES = ("wave", "help", "warm", "smell", "hazard")  # waving, hearing, heat, two smells
@@ -90,6 +91,8 @@ class Brain:
         "vision+hearing": {"wave", "see", "help"},
         "hearing+smell": {"help", "smell", "hazard"},
     }
+    MEMORY_TICKS = 30  # a target out of view is remembered this long (3 s)
+    BLIND_TICKS = 80  # with the camera down, keep going to where it was this long (8 s)
     HAZARD_BACK = 0.6  # hazard smell this strong: back out
     HAZARD_TURN = 0.03  # this strong: bend the path away from the stronger side
     DETOUR_STEP, DETOUR_MAX = 0.12, 1.6  # rad added per tick, and at most
@@ -158,7 +161,8 @@ class Brain:
                 sx, sy, tot = sx + w * math.cos(c.bearing), sy + w * math.sin(c.bearing), tot + w
         if tot > 0.15:  # remember the target in the dog's own compass frame
             self.mem = (self.hd + math.atan2(sy, sx), self.t)  # so it survives pauses
-        have = self.mem is not None and self.t - self.mem[1] < 30
+        keep = self.BLIND_TICKS if s.blind else self.MEMORY_TICKS
+        have = self.mem is not None and self.t - self.mem[1] < keep
         # ---- blocked path: clear it with the claw (small) or shove it with the head (big)
         if obstacle_cue(s.range_cm):
             a["tool"] = "grab" if (self.tools and s.obstacle_small) else "push"

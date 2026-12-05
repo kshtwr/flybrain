@@ -323,3 +323,33 @@ def test_see_cue_steers_like_wave():
     turns = [b.decide(Senses(cues=[Cue("see", math.radians(20), 0.6)]))["turn"] for _ in range(5)]
     assert b.state == "approach"
     assert turns[-1] > 0
+
+
+def test_blind_follow_keeps_going_to_the_remembered_target():
+    """Camera down (blind): the remembered target is followed for 8 s, not 3; seeing nothing
+    with a working camera still forgets it after 3 s."""
+    for blind, ticks, expect in (
+        (False, 40, "search"),
+        (True, 40, "approach"),
+        (True, 90, "search"),
+    ):
+        b = Brain("vision", tools=False)
+        b.decide(Senses(cues=[Cue("see", math.radians(10), 0.8)]), heading=0.0)
+        for _ in range(ticks):
+            b.decide(Senses(blind=blind), heading=0.0)
+        assert b.state == expect, (blind, ticks)
+
+
+def test_blind_follow_corrects_for_its_own_turning():
+    """Seen 30 deg left; after the robot has turned 30 deg left the target is straight ahead."""
+    b = Brain("vision", tools=False)
+    b.decide(Senses(cues=[Cue("see", math.radians(30), 0.8)]), heading=0.0)
+    b.decide(Senses(blind=True), heading=math.radians(30))
+    assert abs(b.target_bearing()) < 1e-6
+
+
+def test_heading_step_follows_the_gait():
+    from cave_rescue.gaits import heading_step
+
+    assert heading_step("vtL", 1.0) > 0 > heading_step("vtR", 1.0)
+    assert heading_step("wkF", 1.0) == 0

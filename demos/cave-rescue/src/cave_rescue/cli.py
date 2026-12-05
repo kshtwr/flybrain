@@ -33,7 +33,7 @@ from flybrain_demo_api import status
 from flybrain_demo_api.web import DashboardServer, FrameHub
 
 from .brain import BRAINS, DT, Brain, Senses
-from .gaits import Legs, LookAndTurn, choose_gait
+from .gaits import Legs, LookAndTurn, choose_gait, heading_step
 from .perception import WaveDetector, light_level
 
 NAME = "cave-rescue"
@@ -265,6 +265,11 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
         print(f"loading YOLO-World for {names} ...", flush=True)
         seer = ObjectSeer(names, a.conf, a.camera_fov, a.rotate, a.mirror)
     seen = None
+    # Blind follow: the robot's heading, counted from the gaits it runs (see gaits.heading_step),
+    # so when the camera drops out the brain keeps walking to where the target was.
+    heading = 0.0
+    last_tick = time.monotonic()
+    last_width = 0.0  # how wide the target was when last seen (share of the picture)
     looker = LookAndTurn()
     cave = None
     seed = a.seed
@@ -339,6 +344,9 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                     code = fail(1, camera.error)
                     break
                 jpeg, t_frame = camera.latest()
+                heading += heading_step(legs.current, now - last_tick)
+                last_tick = now
+                blind = now - t0 >= a.warmup_s and (jpeg is None or now - t_frame > 0.5)
                 cues, light, bright = [], "bright", None
                 if jpeg is not None and t_frame != last_frame_t and now - t0 >= a.warmup_s:
                     last_frame_t = t_frame
@@ -363,14 +371,19 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                     if now - last_pub_jpeg > 0.2:  # 5 pictures a second to the dashboard
                         frame["jpeg"] = base64.b64encode(shown).decode("ascii")
                         last_pub_jpeg = now
-                s = Senses(cues=cues, light=light)
-                act = brain.decide(s)
+                if seen is not None and cues:
+                    last_width = seen.width
+                s = Senses(cues=cues, light=light, blind=blind)
+                act = brain.decide(s, heading=heading)
                 gait = choose_gait(act, a.spin_turn, a.curve_turn)
                 if brain.state == "search":  # stand to look, turn, look again
-                    gait = looker.gait(now, brain.scan_dir)
+                    gait = "up" if blind else looker.gait(now, brain.scan_dir)  # no eyes: wait
                 else:
                     looker.reset()
                 close = seen is not None and seen.width >= a.stop_width and bool(cues)
+                if blind and last_width >= 0.8 * a.stop_width:
+                    close = True  # it was nearly there when the camera dropped: don't walk into it
+                frame["blind"] = blind
                 if close:  # the target fills the view: found, stand by it
                     gait = "up"
                 frame["seen"] = (
