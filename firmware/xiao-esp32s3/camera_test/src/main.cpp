@@ -29,6 +29,10 @@
 #define WIFI_AP_SSID "flybrain-cam"  // otherwise the XIAO makes this network
 #define WIFI_AP_PASS "flybrain123"   // at least 8 characters
 #define TCP_PORT 8888
+// Lower transmit power = smaller current spikes, so a weak power bank or thin cable does not
+// brown the board out (it resets when the 5 V dips). Costs range: fine with the laptop within
+// a few metres. Full power is WIFI_POWER_19_5dBm.
+#define WIFI_TX_POWER WIFI_POWER_8_5dBm
 static WiFiServer server(TCP_PORT);
 static WiFiClient client;
 static String wifi_addr;
@@ -91,6 +95,7 @@ static void start_wifi() {
   if (strlen(WIFI_SSID) > 0) {
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
+    WiFi.setTxPower(WIFI_TX_POWER);
     for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(250);
     wifi_addr = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("");
     if (wifi_addr.length() == 0) Serial.printf("# wifi: could not join %s\n", WIFI_SSID);
@@ -98,6 +103,7 @@ static void start_wifi() {
   if (wifi_addr.length() == 0) {
     WiFi.mode(WIFI_AP);
     WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASS);
+    WiFi.setTxPower(WIFI_TX_POWER);
     wifi_addr = WiFi.softAPIP().toString();
     Serial.printf("# wifi: network %s (password %s)\n", WIFI_AP_SSID, WIFI_AP_PASS);
   }
@@ -112,6 +118,11 @@ void setup() {
   Serial.begin(115200);
   delay(1500);  // let the host open the port
   Serial.printf("# flybrain xiao camera_test, psram=%s\n", psramFound() ? "yes" : "no");
+  esp_reset_reason_t why = esp_reset_reason();  // BROWNOUT = the supply dipped
+  Serial.printf("# last reset: %s\n", why == ESP_RST_BROWNOUT ? "BROWNOUT (power dipped)"
+                                       : why == ESP_RST_POWERON ? "power on"
+                                       : why == ESP_RST_PANIC   ? "crash"
+                                                                : "other");
   camera_ok = start_camera();
   if (camera_ok) {
     sensor_t *s = esp_camera_sensor_get();
@@ -119,7 +130,13 @@ void setup() {
   } else {
     Serial.printf("# camera init FAILED: 0x%x\n", init_err);
   }
-  start_wifi();
+  // On a laptop's USB cable the frames go over USB: skip WiFi, the biggest power draw (a long
+  // cable drops the voltage, and WiFi bursts on top of the camera can reset the board).
+  if (Serial) {
+    Serial.println("# wifi: off (USB host connected)");
+  } else {
+    start_wifi();
+  }
 }
 
 void loop() {

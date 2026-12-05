@@ -124,13 +124,36 @@ class XiaoCamera:
         self._thread = threading.Thread(target=self._run, daemon=True, name="xiao-camera")
         self._thread.start()
 
+    GIVE_UP_S = 10.0  # camera gone this long: report an error (the loop then stops)
+
     def _run(self) -> None:
+        import serial  # pyserial
+
+        lost_at = None
         while not self._stop.is_set():
             try:
+                if self.ser is None:  # the XIAO restarted or the cable came loose: find it again
+                    port = find_camera_port() or self.port
+                    self.ser = serial.Serial(port, self.baud, timeout=0.05)
+                    self.port, self.parser = port, FrameParser()
+                    print(f"camera back on {port}", flush=True)
                 data = self.ser.read(max(1, self.ser.in_waiting or 0))
+                lost_at = None
             except Exception as e:  # noqa: BLE001 - a pulled cable must not crash the loop
-                self.error = f"camera cable: {e}"
-                return
+                if lost_at is None:
+                    lost_at = time.monotonic()
+                    print(f"camera cable: {e}; waiting for it to come back", flush=True)
+                if time.monotonic() - lost_at > self.GIVE_UP_S:
+                    self.error = f"camera cable: {e} (gone for {self.GIVE_UP_S:.0f} s)"
+                    return
+                try:
+                    if self.ser is not None:
+                        self.ser.close()
+                except Exception:  # noqa: BLE001, S110
+                    pass
+                self.ser = None
+                self._stop.wait(0.5)
+                continue
             if data:
                 self.feed(data, time.monotonic())
 
