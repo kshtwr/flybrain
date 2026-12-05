@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cave rescue</title>
+<link rel="stylesheet" href="/assets/living-signal.css">
+<link rel="icon" href="/assets/neuraffica.svg">
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.6 var(--font-body); }
+header { border-bottom: 1px solid var(--outline-variant); background: var(--paper); }
+.head { max-width: 980px; margin: 0 auto; padding: 20px 16px 18px; display: flex; gap: 14px; align-items: flex-start; }
+.head img { width: 28px; height: 28px; flex: none; margin-top: 2px; }
+h1 { font-family: var(--font-headline); font-weight: 600; font-size: 1.6rem; line-height: 1.15; margin: 4px 0 2px; letter-spacing: -0.01em; }
+main { max-width: 980px; margin: 0 auto; padding: 20px 16px 40px; display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; }
+@media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+.muted { color: var(--ink-muted); }
+.card { background: var(--surface); border: 1px solid var(--outline-variant); border-radius: var(--r-md); padding: 18px; }
+.label { font: 600 11px/1.3 var(--font-label); letter-spacing: .16em; text-transform: uppercase; color: var(--ink-muted); margin: 0 0 12px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 0; align-items: baseline; }
+dt { font: 600 10px/1.3 var(--font-label); letter-spacing: .14em; text-transform: uppercase; color: var(--ink-muted); }
+dd { margin: 0; font: 500 14px/1.4 var(--font-label); font-variant-numeric: tabular-nums; color: var(--ink); }
+canvas, #cam { width: 100%; border-radius: var(--r-sm); background: #15171a; display: block; }
+#cam { image-rendering: pixelated; aspect-ratio: 4 / 3; object-fit: contain; }
+.state { display: inline-block; padding: 2px 10px; border-radius: var(--r-full); font: 600 11px/1.6 var(--font-label);
+  letter-spacing: .12em; text-transform: uppercase; background: var(--surface-low); color: var(--ink); }
+.state.found { background: var(--primary); color: var(--on-primary); }
+.state.retreat { background: var(--amber); color: #000; }
+.state.detour, .state.sniff { background: #b0e040; color: #000; }
+.bars { display: grid; grid-template-columns: 64px 1fr 1fr; gap: 6px 8px; align-items: center; font: 500 12px/1 var(--font-label); }
+.bar { height: 10px; border-radius: 5px; background: var(--surface-low); overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--primary); }
+.bar.l > i { margin-left: auto; }
+button { font: 600 11px/1 var(--font-label); letter-spacing: .12em; text-transform: uppercase; min-height: 34px;
+  padding: 0 16px; border-radius: var(--r-full); border: 1px solid var(--primary); cursor: pointer; margin-top: 14px;
+  background: linear-gradient(45deg, var(--primary-strong), var(--primary)); color: var(--on-primary); }
+.warn:not(:empty) { margin-top: 12px; padding: 8px 12px; border-left: 4px solid var(--amber); background: var(--surface-low); font-weight: 600; }
+.hidden { display: none; }
+</style>
+</head>
+<body>
+<header><div class="head">
+  <img src="/assets/neuraffica.svg" alt="" aria-hidden="true">
+  <div>
+    <div class="ls-eyebrow">Flydeck demo</div>
+    <h1>Cave rescue</h1>
+    <div class="muted" id="sub">waiting...</div>
+  </div>
+</div></header>
+<main>
+  <div class="card">
+    <div class="label" id="viewlabel">The cave</div>
+    <canvas id="map" width="800" height="600"></canvas>
+    <img id="cam" class="hidden" alt="camera picture">
+    <div class="muted" id="legend" style="font-size:13px;margin-top:8px">
+      Dog: blue arrow. Person: red. Boulders: grey (dashed = small enough to grab). Green cloud: gas leak. Shaded: dark.
+      Line: where the brain thinks the person is.
+    </div>
+    <button id="next" class="hidden">Next cave</button>
+  </div>
+  <div style="display:grid;gap:16px;align-content:start">
+    <div class="card">
+      <div class="label">Brain</div>
+      <div style="margin-bottom:12px"><span class="state" id="state">-</span></div>
+      <dl>
+        <dt>Gait</dt><dd id="gait">-</dd>
+        <dt>Person at</dt><dd id="target">-</dd>
+        <dt>Turn</dt><dd id="turn">-</dd>
+        <dt>Cues</dt><dd id="cues">-</dd>
+        <dt>Light</dt><dd id="light">-</dd>
+        <dt id="extra-k">Sound</dt><dd id="extra">-</dd>
+        <dt class="simonly">Ears L / R</dt><dd class="simonly" id="ears">-</dd>
+        <dt class="simonly">Scent L / R</dt><dd class="simonly" id="smell">-</dd>
+        <dt class="simonly">Gas L / R</dt><dd class="simonly" id="gas">-</dd>
+        <dt class="simonly">Detour</dt><dd class="simonly" id="detour">-</dd>
+        <dt class="simonly">Gas dose</dt><dd class="simonly" id="dose">-</dd>
+      </dl>
+      <div class="warn" id="warn"></div>
+    </div>
+    <div class="card">
+      <div class="label">Fly pursuit circuit (left | right)</div>
+      <div class="bars" id="bars"></div>
+      <div class="muted" style="font-size:12px;margin-top:10px">The dog turns toward the side whose DNa02 fires more.</div>
+    </div>
+    <div class="card">
+      <div class="label">Run</div>
+      <dl>
+        <dt>Mode</dt><dd id="mode">-</dd>
+        <dt>Brain</dt><dd id="brain">-</dd>
+        <dt>Senses</dt><dd id="senses">-</dd>
+        <dt>Rescues</dt><dd id="rescues">0</dd>
+        <dt>Commands</dt><dd id="sent">0</dd>
+      </dl>
+    </div>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const deg = (v) => v == null ? "-" : `${v > 0 ? "+" : ""}${v}°`;
+const map = $("map"), g = map.getContext("2d");
+const W = 4.4, H = 3.3, X0 = -0.3, Y0 = 1.65;  // metres shown; + y (left of the start) is up
+const px = (x) => (x - X0) / W * map.width, py = (y) => (Y0 - y) / H * map.height, pm = (m) => m / W * map.width;
+
+function drawCave(c, targetDeg) {
+  g.fillStyle = "#1d2024"; g.fillRect(0, 0, map.width, map.height);
+  g.fillStyle = "rgba(0,0,0,.55)"; g.fillRect(px(c.dark_x), 0, map.width, map.height);
+  for (const [x, y, r, small] of c.obstacles) {
+    g.beginPath(); g.arc(px(x), py(y), pm(r), 0, 7); g.fillStyle = "#8a8f96"; g.fill();
+    if (small) { g.setLineDash([6, 5]); g.strokeStyle = "#e6e6e6"; g.lineWidth = 2; g.stroke(); g.setLineDash([]); }
+  }
+  if (c.hazard) {
+    const [hx, hy] = c.hazard, r = pm(c.hazard_reach);
+    const grad = g.createRadialGradient(px(hx), py(hy), 0, px(hx), py(hy), r);
+    grad.addColorStop(0, "rgba(176,224,64,.55)"); grad.addColorStop(1, "rgba(176,224,64,0)");
+    g.beginPath(); g.arc(px(hx), py(hy), r, 0, 7); g.fillStyle = grad; g.fill();
+  }
+  const [rx, ry, th] = c.robot;
+  if (c.lamp) { g.beginPath(); g.arc(px(rx), py(ry), pm(1.0), 0, 7); g.fillStyle = "rgba(255,230,140,.12)"; g.fill(); }
+  g.beginPath(); g.arc(px(c.person[0]), py(c.person[1]), 12, 0, 7); g.fillStyle = c.found ? "#4cd07d" : "#e5484d"; g.fill();
+  if (targetDeg != null) {
+    const a = th + targetDeg * Math.PI / 180;
+    g.beginPath(); g.moveTo(px(rx), py(ry)); g.lineTo(px(rx + 4 * Math.cos(a)), py(ry + 4 * Math.sin(a)));
+    g.strokeStyle = "rgba(229,72,77,.6)"; g.lineWidth = 2; g.stroke();
+  }
+  g.save(); g.translate(px(rx), py(ry)); g.rotate(-th);
+  g.beginPath(); g.moveTo(18, 0); g.lineTo(-10, 10); g.lineTo(-10, -10); g.closePath(); g.fillStyle = "#4f8ef7"; g.fill();
+  g.restore();
+}
+
+function bars(c) {
+  if (!c || !c.dna02) { $("bars").innerHTML = '<span class="muted">no neurons in this brain</span>'; return; }
+  const rows = [["DNa02", c.dna02], ["AOTU019", c.aotu019], ["AOTU025", c.aotu025]];
+  const top = Math.max(0.05, ...rows.flatMap((r) => r[1]));
+  $("bars").innerHTML = rows.map(([n, [l, r]]) =>
+    `<span>${n}</span><div class="bar l"><i style="width:${100 * l / top}%"></i></div>` +
+    `<div class="bar"><i style="width:${100 * r / top}%"></i></div>`).join("");
+}
+
+new EventSource("/api/stream").onmessage = (e) => {
+  const f = JSON.parse(e.data);
+  const sim = !!f.cave;
+  map.classList.toggle("hidden", !sim); $("legend").classList.toggle("hidden", !sim);
+  $("next").classList.toggle("hidden", !sim); $("cam").classList.toggle("hidden", sim);
+  $("viewlabel").textContent = sim ? `The cave (#${f.seed})` : "The camera";
+  if (sim) drawCave(f.cave, f.target_deg);
+  else if (f.jpeg) $("cam").src = "data:image/jpeg;base64," + f.jpeg;
+  $("sub").textContent = `${f.mode}${f.link ? " · " + f.link : ""} · ${f.walking ? "walking" : "observing only"} · ${f.t}s`;
+  $("state").textContent = f.state; $("state").className = "state " + f.state;
+  $("gait").textContent = f.gait === f.gait_running ? f.gait : `${f.gait_running} (wants ${f.gait})`;
+  $("target").textContent = deg(f.target_deg);
+  $("turn").textContent = f.circuit && f.circuit.turn_deg_s != null ? `${f.circuit.turn_deg_s} deg/s` : "-";
+  $("cues").textContent = f.cues.length ? f.cues.map(([k, b, c]) => `${k} ${deg(b)} (${c})`).join(", ") : "none";
+  $("light").textContent = f.light + (f.brightness != null ? ` (${f.brightness})` : "") + (f.lamp ? " · lamp on" : "");
+  if (sim) { $("extra-k").textContent = "Sound / range"; $("extra").textContent = `${f.sound}${f.blast ? " · BLAST" : ""} / ${f.range_cm == null ? "clear" : f.range_cm + " cm"}`; }
+  else { $("extra-k").textContent = "Motion / frames"; $("extra").textContent = `${(100 * f.motion).toFixed(1)} % / ${f.frames}`; }
+  for (const el of document.querySelectorAll(".simonly")) el.classList.toggle("hidden", !sim);
+  if (sim) {
+    const lr = (v) => v ? `${v[0].toFixed(2)} / ${v[1].toFixed(2)}` : "-";
+    $("ears").textContent = lr(f.ears); $("smell").textContent = lr(f.smell); $("gas").textContent = lr(f.gas);
+    $("detour").textContent = deg(f.detour_deg);
+    $("dose").textContent = f.cave.exposure.toFixed(2) + " (concentration-seconds)";
+  }
+  bars(f.circuit);
+  $("mode").textContent = f.mode; $("brain").textContent = f.brain; $("senses").textContent = f.senses;
+  $("rescues").textContent = f.rescues; $("sent").textContent = f.commands_sent;
+  $("warn").textContent = f.low_power ? "Robot says: " + f.low_power : (!sim && f.light === "dark" ? "Too dark for the camera to see waving." : "");
+};
+$("next").onclick = () => fetch("/api/command", { method: "POST", body: '{"action":"next_cave"}' });
+</script>
+</body>
+</html>

@@ -40,6 +40,13 @@ BLE_KILLED = (
 )
 ACTIVE = ("starting", "connecting", "calibrating", "running", "attention", "stopping")
 
+# Dispatch a targeted Windows console interrupt to the demo's SIGINT handler.
+WINDOWS_DEMO = (
+    "import runpy, signal, sys; "
+    "signal.signal(signal.SIGBREAK, lambda *_: signal.raise_signal(signal.SIGINT)); "
+    "sys.argv.pop(0); runpy.run_module(sys.argv[0], run_name='__main__', alter_sys=True)"
+)
+
 
 class StartRefused(Exception):
     """Start was refused; the message says why, in plain words."""
@@ -204,6 +211,10 @@ class Runner:
             env["PYTHONUNBUFFERED"] = "1"
             env.setdefault("FLYBRAIN_BLE_NO_HINT", "1")  # Flydeck explains a BLE kill itself
             cmd = [self.python, "-u", "-m", spec.module, *argv]
+            process_group = {"start_new_session": True}
+            if os.name == "nt":
+                cmd = [self.python, "-u", "-c", WINDOWS_DEMO, spec.module, *argv]
+                process_group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
             self._add_log(run, "$ " + " ".join(["python", "-m", spec.module, *argv]))
             try:
                 proc = subprocess.Popen(
@@ -213,10 +224,10 @@ class Runner:
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
-                    start_new_session=True,  # its own process group: Stop reaches only it
                     text=True,
                     bufsize=1,
                     errors="replace",
+                    **process_group,
                 )
             except OSError as e:
                 raise StartRefused(f"could not start {spec.module}: {e}") from e
@@ -240,7 +251,7 @@ class Runner:
             if first:
                 run.stop_requested = True
                 run.state, run.detail = "stopping", "asking the demo to rest the robot"
-                self._signal(proc, signal.SIGINT)
+                self._signal(proc)
         if first:
             self.on_change()
             threading.Thread(target=self._escalate, args=(run, proc), daemon=True).start()
@@ -251,9 +262,18 @@ class Runner:
     def wait(self, timeout: float | None = None) -> bool:
         return self._done.wait(timeout)
 
-    def _signal(self, proc: subprocess.Popen, sig: int) -> None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, sig)
+    def _signal(self, proc: subprocess.Popen, *, force: bool = False) -> None:
+        if os.name == "nt":
+            # Detached consoles can refuse CTRL_BREAK_EVENT. The stop timeout
+            # records the forced exit when the demo cannot clean up.
+            with contextlib.suppress(OSError):
+                if force:
+                    proc.kill()
+                else:
+                    proc.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGINT)
 
     def _escalate(self, run: DemoRun, proc: subprocess.Popen) -> None:
         try:
@@ -261,7 +281,7 @@ class Runner:
         except subprocess.TimeoutExpired:
             run.killed = True
             self._add_log(run, f"flydeck: no clean exit after {self.stop_timeout_s:g} s; killing")
-            self._signal(proc, signal.SIGKILL)
+            self._signal(proc, force=True)
 
     # ---- watching -----------------------------------------------------------------
     def _add_log(self, run: DemoRun, line: str) -> None:
