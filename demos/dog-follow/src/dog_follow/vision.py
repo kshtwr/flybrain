@@ -24,6 +24,8 @@ def find_yellow(
     img = Image.open(io.BytesIO(jpeg)).convert("RGB")
     if a.rotate:
         img = img.rotate(-a.rotate, expand=True)  # degrees clockwise
+    if getattr(a, "mirror", False):
+        img = img.transpose(Image.FLIP_LEFT_RIGHT)
     hsv = np.asarray(img.convert("HSV"), dtype=np.int16)  # PIL: H, S, V all 0..255
     h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
     mask = (h >= a.hue_min) & (h <= a.hue_max) & (s >= a.sat_min) & (v >= a.val_min)

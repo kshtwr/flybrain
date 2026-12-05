@@ -84,3 +84,99 @@ class Camera:
                     f()
                 except Exception:  # noqa: BLE001, S110
                     pass
+
+
+# ---- XIAO ESP32-S3 Sense running firmware/xiao-esp32s3/camera_test -------------------------
+# Frames arrive on its USB port as  b"FRM!" | uint32 little-endian length | JPEG.  Lines that
+# start with "# " in between are status text.
+
+XIAO_MAGIC = b"FRM!"
+ESPRESSIF_VID = 0x303A
+
+
+def find_xiao_port() -> str | None:
+    from serial.tools import list_ports
+
+    for p in list_ports.comports():
+        if p.vid == ESPRESSIF_VID:
+            return p.device
+    return None
+
+
+class XiaoFrameReader:
+    """Same interface as FrameReader (feed / latest / frames), for the XIAO's framing."""
+
+    def __init__(self):
+        self.buf = bytearray()
+        self.lock = threading.Lock()
+        self.jpeg: bytes | None = None
+        self.t = 0.0
+        self.frames = 0
+
+    def feed(self, data: bytes, t: float) -> None:
+        import struct
+
+        self.buf += data
+        while True:
+            i = self.buf.find(XIAO_MAGIC)
+            if i < 0:
+                del self.buf[: max(0, len(self.buf) - 3)]  # keep a possible partial magic
+                return
+            if len(self.buf) < i + 8:
+                del self.buf[:i]
+                return
+            (n,) = struct.unpack_from("<I", self.buf, i + 4)
+            if n > 500_000:  # not a real header
+                del self.buf[: i + 4]
+                continue
+            if len(self.buf) < i + 8 + n:
+                del self.buf[:i]
+                return
+            jpeg = bytes(self.buf[i + 8 : i + 8 + n])
+            del self.buf[: i + 8 + n]
+            if jpeg.startswith(b"\xff\xd8"):
+                with self.lock:
+                    self.jpeg, self.t = jpeg, t
+                    self.frames += 1
+
+    def latest(self) -> tuple[bytes | None, float]:
+        with self.lock:
+            return self.jpeg, self.t
+
+
+class XiaoCamera:
+    """The XIAO camera on its USB cable. Opening the port does not restart it."""
+
+    def __init__(self, port: str, reader: XiaoFrameReader):
+        self.port, self.reader = port, reader
+        self.ser = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.error: str | None = None
+
+    def start(self) -> None:
+        import serial
+
+        self.ser = serial.Serial(self.port, 115200, timeout=0.2)
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                data = self.ser.read(65536)
+            except Exception as e:  # noqa: BLE001
+                self.error = f"XIAO camera cable: {e}"
+                return
+            if data:
+                self.reader.feed(data, time.monotonic())
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(1.0)
+        if self.ser is not None:
+            try:
+                self.ser.close()
+            except Exception:  # noqa: BLE001, S110
+                pass

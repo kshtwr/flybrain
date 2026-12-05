@@ -9,6 +9,12 @@ USB-C cable; the follower is driven over Bluetooth or USB.
     uv run dog-follow --watch --open                    # real camera, no robot: check the colour
     uv run flybrain-bittle ble-run -- uv run dog-follow --ble Bittle05 --i-have-space --open
 
+With the XIAO ESP32-S3 Sense camera (firmware/xiao-esp32s3/camera_test) and an object found by
+name with YOLO-World instead of a colour (needs the extra packages, see detect.py):
+
+    uv run --with ultralytics --with git+https://github.com/ultralytics/CLIP.git \
+        dog-follow --camera xiao --target "water bottle" --watch --open
+
 Each loop (10 a second): find the biggest yellow patch -> its direction and width ->
 smooth them (walking sways the camera) -> the fly's pursuit circuit turns the direction into a
 turn command -> the turn command and the width pick a gait (stand, crawl, walk, curve, turn in
@@ -73,6 +79,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=0, help="simulator: which target path")
 
     cam = p.add_argument_group("camera")
+    cam.add_argument(
+        "--camera",
+        choices=["grove", "xiao"],
+        default="grove",
+        help="grove: Grove Vision AI V2 in the mouth (default); xiao: XIAO ESP32-S3 Sense "
+        "running firmware/xiao-esp32s3/camera_test",
+    )
     cam.add_argument("--camera-port", default="", help="the camera's serial port (default: probe)")
     cam.add_argument("--camera-cmd", choices=["sample", "invoke"], default="sample")
     cam.add_argument("--camera-fov", type=float, default=60.0)
@@ -80,9 +93,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--rotate",
         type=int,
         choices=[0, 90, 180, 270],
-        default=90,
-        help="turn the image clockwise by this much first (the camera sits "
-        "turned in the mouth: 90 on the robot this was built on)",
+        default=None,
+        help="turn the image clockwise by this much first (default: 90 for grove, the camera "
+        "sits turned in the mouth on the robot this was built on; 0 for xiao)",
+    )
+    cam.add_argument(
+        "--mirror",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="flip the image left-right (default: on for xiao, whose image was found mirrored "
+        "on the head mount; off for grove)",
     )
     cam.add_argument(
         "--warmup-s",
@@ -90,6 +110,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=2.5,
         help="ignore the first frames while the camera sets its exposure",
     )
+
+    obj = p.add_argument_group("object (instead of a colour)")
+    obj.add_argument(
+        "--target",
+        default="",
+        help='follow an object found by name with YOLO-World, e.g. "water bottle"; several '
+        'names separated by commas ("cup, mug") all count as the target',
+    )
+    obj.add_argument("--conf", type=float, default=0.15, help="--target: minimum detection score")
 
     col = p.add_argument_group("colour (PIL's HSV, each 0..255)")
     col.add_argument("--hue-min", type=int, default=15)
@@ -256,6 +285,10 @@ def benchmark(a) -> int:
 
 def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
     a = build_parser().parse_args(argv)
+    if a.rotate is None:
+        a.rotate = 0 if a.camera == "xiao" else 90
+    if a.mirror is None:
+        a.mirror = a.camera == "xiao"
     if a.benchmark:
         if not a.mock:
             return fail(2, "--benchmark runs on the simulator: add --mock")
@@ -287,6 +320,13 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
             from .sim import SimCamera, SimWorld
 
             camera = SimCamera(SimWorld(seed=a.seed), lambda: sent_gait[0], rotate=a.rotate)
+        elif a.camera == "xiao":
+            from .camera import XiaoCamera, XiaoFrameReader, find_xiao_port
+
+            port = a.camera_port or find_xiao_port()
+            if not port:
+                return fail(4, "XIAO not found: plug its USB-C cable into the laptop")
+            camera = XiaoCamera(port, XiaoFrameReader())
         else:
             from fly_pursuit import usbcam
 
@@ -310,6 +350,15 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
             cmd = CMD_SAMPLE if a.camera_cmd == "sample" else CMD_INVOKE_IMG
             camera = Camera(port, FrameReader(), cmd)
     reader = camera.reader
+
+    # ---- what finds the target in a frame: a colour, or an object by name
+    find = find_yellow
+    if a.target:
+        from .detect import ObjectFinder
+
+        names = [n.strip() for n in a.target.split(",") if n.strip()]
+        print(f"loading YOLO-World for {names} ...", flush=True)
+        find = ObjectFinder(names, conf=a.conf).find
 
     # ---- the robot
     if bot is None and not a.watch:
@@ -384,7 +433,7 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                     dbg, next_debug = a.debug_dir / f"{now - t0:07.2f}.png", now + 0.5
                     if a.save_raw:
                         (a.debug_dir / f"{now - t0:07.2f}_raw.jpg").write_bytes(jpeg)
-                sight = find_yellow(jpeg, a, dbg, view)
+                sight = find(jpeg, a, dbg, view)
             gait = follower.step(sight, now, dt)
             lines = follower.describe(gait, walking)
             print(f"{now - t0:6.1f}s  " + "   ".join(lines), flush=True)
