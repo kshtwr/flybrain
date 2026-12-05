@@ -99,6 +99,7 @@ def test_bad_options_and_transport_refused(runner):
         runner.start(fake_spec(transports=("mock",)), "usb", {})
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Requires POSIX signal exit codes")
 def test_ble_kill_is_explained(runner, monkeypatch):
     monkeypatch.setattr("flydeck.runner.sys.platform", "darwin")
     run = runner.start(fake_spec(), "ble", {"behave": "ok"}, robot="B")

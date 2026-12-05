@@ -1,0 +1,134 @@
+"""Serve the simulator through the Flydeck dashboard protocol."""
+
+import argparse
+import json
+import signal
+import webbrowser
+from importlib.resources import files
+from pathlib import Path
+from threading import Event, Lock
+
+from flybrain_demo_api import status
+from flybrain_demo_api.web import DashboardServer, FrameHub
+
+from .policy import EXAMPLE_POLICY, choose_action, evaluate, load_factory, make_policy
+from .sim import FLOORS, MAX_STEPS, SENSORS, NavigationEnv
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mock", action="store_true", help="run the simulator")
+    parser.add_argument("--http-port", type=int, default=0)
+    parser.add_argument("--no-open", action="store_true")
+    parser.add_argument("--floor", type=Path, help="load a custom text occupancy grid")
+    parser.add_argument("--policy", default="", help="local policy factory as module:factory")
+    parser.add_argument(
+        "--evaluate", action="store_true", help="evaluate headlessly and print JSON"
+    )
+    parser.add_argument("--layout", help="initial course, or the only course to evaluate")
+    parser.add_argument("--seeds", type=int, nargs="+", default=[0], help="episode seeds")
+    parser.add_argument("--disable-sensor", action="append", choices=SENSORS, default=[])
+    args = parser.parse_args()
+    layouts = dict(FLOORS)
+    try:
+        if args.floor:
+            layouts["Imported floor"] = args.floor.read_text(encoding="utf-8").splitlines()
+        if args.layout is not None and args.layout not in layouts:
+            raise ValueError(f"Choose a course from: {', '.join(layouts)}")
+        reference = args.policy.strip() or (EXAMPLE_POLICY if args.evaluate else "")
+        factory = load_factory(reference) if reference else None
+        if args.evaluate:
+            selected = {args.layout: layouts[args.layout]} if args.layout else layouts
+            episodes = evaluate(factory, selected, args.seeds, args.disable_sensor)
+            print(
+                json.dumps(
+                    {
+                        "policy": reference,
+                        "disabled_sensors": sorted(set(args.disable_sensor)),
+                        "episodes": episodes,
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        layout = args.layout or "Hazard detour"
+        env = NavigationEnv(layout, args.seeds[0], floor=layouts[layout])
+        env.sensors.difference_update(args.disable_sensor)
+        policy = make_policy(factory) if factory else None
+    except (OSError, TypeError, ValueError) as exc:
+        status.failed(str(exc))
+        parser.error(str(exc))
+
+    hub = FrameHub()
+    lock = Lock()
+    stop = Event()
+
+    def publish():
+        frame = env.frame()
+        frame["layouts"] = list(layouts)
+        frame["policy"] = reference
+        hub.publish(frame)
+
+    def on_command(command):
+        nonlocal env, policy
+        with lock:
+            try:
+                match command.get("action"):
+                    case "reset":
+                        name = command.get("layout", env.layout)
+                        seed = command.get("seed", env.seed)
+                        if not isinstance(name, str) or name not in layouts:
+                            raise ValueError("Choose an available layout.")
+                        if type(seed) is not int:
+                            raise ValueError("Seed must be an integer.")
+                        replacement = NavigationEnv(name, seed, floor=layouts[name])
+                        replacement.sensors = env.sensors.copy()
+                        policy = make_policy(factory) if factory else None
+                        env = replacement
+                    case "sensor":
+                        name = command.get("name")
+                        enabled = command.get("enabled")
+                        if name not in SENSORS or type(enabled) is not bool:
+                            raise ValueError("Choose a sensor and set it on or off.")
+                        if enabled:
+                            env.sensors.add(name)
+                        else:
+                            env.sensors.discard(name)
+                    case "step":
+                        if not env.success and env.steps < MAX_STEPS:
+                            move = command.get("move")
+                            if move == "policy":
+                                if policy is None:
+                                    raise ValueError("Start the demo with a policy factory first.")
+                                move = choose_action(policy, env.observe())
+                            env.step(move)
+                    case _:
+                        raise ValueError("Unknown dashboard command.")
+            except (TypeError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
+            publish()
+            return {"ok": True}
+
+    publish()
+    page = files(__package__).joinpath("static", "index.html").read_bytes()
+    try:
+        server = DashboardServer(hub, on_command, port=args.http_port, page=page).start()
+    except OSError as exc:
+        status.failed(f"Could not start the dashboard: {exc}")
+        return 5
+    try:
+        signal.signal(signal.SIGINT, lambda *_: stop.set())
+        signal.signal(signal.SIGTERM, lambda *_: stop.set())
+        print(f"Disaster navigation dashboard at {server.url}", flush=True)
+        status.ready(server.url)
+        if not args.no_open:
+            webbrowser.open(server.url)
+        while not stop.wait(0.1):
+            pass
+    finally:
+        server.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

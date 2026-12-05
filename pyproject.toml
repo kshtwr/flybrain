@@ -16,6 +16,7 @@ dependencies = [
     "fly-pursuit",
     "dog-follow",
     "cave-rescue",
+    "disaster-navigation",
 ]
 
 [tool.uv]
@@ -37,6 +38,7 @@ hello-robot = { workspace = true }
 fly-pursuit = { workspace = true }
 dog-follow = { workspace = true }
 cave-rescue = { workspace = true }
+disaster-navigation = { workspace = true }
 
 [tool.ruff]
 line-length = 100
