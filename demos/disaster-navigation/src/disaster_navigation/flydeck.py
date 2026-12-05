@@ -1,4 +1,4 @@
-from flybrain_demo_api import DemoSpec
+from flybrain_demo_api import DemoSpec, Option
 
 SPEC = DemoSpec(
     id="disaster-navigation",
@@ -8,5 +8,14 @@ SPEC = DemoSpec(
     supports_mock=True,
     transports=("mock",),
     moves_robot=False,
+    options=(
+        Option(
+            "policy",
+            "str",
+            "",
+            label="Policy factory",
+            help="Optional Python module:factory. Leave blank for manual driving.",
+        ),
+    ),
     guide="README.md",
 )

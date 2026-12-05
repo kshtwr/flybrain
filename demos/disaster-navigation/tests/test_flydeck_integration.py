@@ -32,7 +32,13 @@ def test_flydeck_launches_and_stops_dashboard(tmp_path):
     hub = Hub(settings=Settings(tmp_path / "flydeck.json"), stop_timeout_s=3)
     server = HubServer(hub, port=0).start()
     try:
-        result = post(server.url + "api/start", demo="disaster-navigation", simulator=True)
+        reference = "disaster_navigation.policy:example_policy"
+        result = post(
+            server.url + "api/start",
+            demo="disaster-navigation",
+            simulator=True,
+            options={"policy": reference},
+        )
         assert result["ok"], result
         run = wait_for_run(server.url, lambda run: run["ready"] or not run["active"])
         assert run["ready"], run
@@ -41,6 +47,9 @@ def test_flydeck_launches_and_stops_dashboard(tmp_path):
         assert b"Show hazard plume" in get(url)
         hazard = json.loads(get(url + "api/state"))
         assert hazard["layout"] == "Hazard detour" and hazard["hazard_field"]
+        assert hazard["policy"] == reference
+        assert post(url + "api/command", action="step", move="policy")["ok"]
+        assert json.loads(get(url + "api/state"))["pose"] != hazard["pose"]
         assert post(url + "api/command", action="sensor", name="hazard_smell", enabled=False)["ok"]
         hazard = json.loads(get(url + "api/state"))
         assert "hazard_smell" not in hazard["sensors"] and "smell" in hazard["sensors"]

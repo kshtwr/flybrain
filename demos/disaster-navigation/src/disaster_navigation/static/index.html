@@ -21,6 +21,7 @@
   button:hover, button:focus-visible { border-color: #81edbb; }
   canvas { display: block; width: 100%; height: auto; border-radius: 6px; }
   .drive { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .drive[hidden] { display: none; }
   .hint { color: #b9c9c6; font-size: .9rem; }
   .sensors { display: grid; gap: 12px; margin-bottom: 18px; }
   .reading { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; margin: 8px 0; }
@@ -46,6 +47,11 @@
       <button data-move="forward">Forward</button>
       <button data-move="reverse">Reverse</button>
       <button data-move="right">Turn right</button>
+    </div>
+    <div id="policyControls" class="drive" hidden>
+      <button id="runPolicy" aria-pressed="false">Run policy</button>
+      <button id="stepPolicy">Step policy</button>
+      <span id="policyName" class="hint"></span>
     </div>
     <p class="hint">Use the arrow keys or drive buttons. Follow the target odor and beacon while avoiding hazard odor.</p>
     <p id="message" role="status">Connecting to the simulator…</p>
@@ -75,6 +81,7 @@
   const scale = 32;
   const keys = {ArrowUp:'forward', ArrowDown:'reverse', ArrowLeft:'left', ArrowRight:'right'};
   let frame, audio, oscillator, pan, volume, move = 'wait', busy = false, audioOn = false;
+  let policyRunning = false;
 
   async function command(payload) {
     try {
@@ -83,8 +90,10 @@
       });
       const reply = await response.json();
       if (!reply.ok) throw new Error(reply.error);
+      return true;
     } catch (error) {
       el('message').textContent = error.message;
+      return false;
     }
   }
 
@@ -140,6 +149,9 @@
       el('seed').value = next.seed;
     }
     frame = next;
+    el('policyControls').hidden = !next.policy;
+    el('policyName').textContent = next.policy;
+    if (next.success || next.expired) setPolicyRunning(false);
     draw();
     for (const name of ['left', 'right', 'odor', 'hazard_odor']) {
       el(name).value = next.observation[name];
@@ -181,8 +193,20 @@
     el('audio').textContent = audioOn ? 'Mute speaker audio' : 'Enable speaker audio';
     updateAudio();
   };
-  el('reset').onclick = () => command({action:'reset', layout:el('layout').value,
-    seed:el('seed').valueAsNumber});
+  function setPolicyRunning(running) {
+    policyRunning = running;
+    el('runPolicy').textContent = running ? 'Pause policy' : 'Run policy';
+    el('runPolicy').setAttribute('aria-pressed', running);
+  }
+  el('runPolicy').onclick = () => setPolicyRunning(!policyRunning);
+  el('stepPolicy').onclick = () => {
+    setPolicyRunning(false);
+    tick('policy');
+  };
+  el('reset').onclick = () => {
+    setPolicyRunning(false);
+    command({action:'reset', layout:el('layout').value, seed:el('seed').valueAsNumber});
+  };
   el('reveal').onchange = () => { if (frame) draw(); };
   el('hazardOverlay').onchange = () => { if (frame) draw(); };
   document.querySelectorAll('[data-sensor]').forEach(input => {
@@ -191,6 +215,7 @@
   window.addEventListener('keydown', event => {
     if (keys[event.key] && !event.target.closest('input, select, textarea')) {
       event.preventDefault();
+      setPolicyRunning(false);
       move = keys[event.key];
     }
   });
@@ -199,6 +224,7 @@
   document.querySelectorAll('[data-move]').forEach(button => {
     button.onpointerdown = event => {
       button.setPointerCapture(event.pointerId);
+      setPolicyRunning(false);
       move = button.dataset.move;
       if (frame && !busy) tick();
     };
@@ -207,10 +233,13 @@
       if (event.detail === 0 && frame && !busy) command({action:'step', move:button.dataset.move});
     };
   });
-  async function tick() {
+  async function tick(action = policyRunning ? 'policy' : move) {
     if (!frame || busy || frame.success || frame.expired || document.hidden) return;
+    if (frame.policy && action === 'wait') return;
     busy = true;
-    try { await command({action:'step', move}); }
+    try {
+      if (!await command({action:'step', move:action})) setPolicyRunning(false);
+    }
     finally { busy = false; }
   }
   setInterval(tick, 100);
@@ -218,6 +247,7 @@
   stream.onmessage = event => render(JSON.parse(event.data));
   stream.onerror = () => {
     frame = undefined;
+    setPolicyRunning(false);
     if (audio) volume.gain.setTargetAtTime(0, audio.currentTime, .025);
     el('message').textContent = 'Waiting for the simulator connection…';
   };

@@ -43,7 +43,45 @@ the start, one or more reachable `T` cells for targets, and optional `H` cells f
 hazard sources. Then run
 `uv run disaster-navigation --mock --floor your-floor.txt` and select **Imported floor**.
 
-## Train a policy
+## Give the training team a policy entry point
+
+From this checkout, run `uv sync --locked`. Put your controller in a Python
+module importable by this environment. For a quick handoff, save the following
+as `team_policy.py` in the repository root and run Flydeck or the evaluator from
+that root:
+
+```python
+def make_policy():
+    # Create fresh model state here. This factory runs once per episode.
+    def act(observation):
+        ranges = observation["ranges"]
+        if ranges is not None and ranges[2] < 0.7:
+            return "right"
+        return "forward"
+
+    return act
+```
+
+Run the same course and seeds for each candidate. Keep separate layouts or
+seeds for final testing. **Hazard detour** has fixed geometry, so different
+seeds on that course are repeats of the same scenario. The evaluator prints JSON
+with per-episode success, timeout, steps, time, collisions, exposure, and reward.
+Omit `--layout` to run all courses, omit `--policy` to run the bundled example, or
+repeat `--disable-sensor` for sensor ablations.
+
+```powershell
+uv run disaster-navigation --evaluate --policy team_policy:make_policy --layout "Hazard detour" --seeds 0 1 2
+uv run disaster-navigation --evaluate --policy team_policy:make_policy --layout "Hazard detour" --seeds 0 1 2 --disable-sensor hazard_smell
+```
+
+To watch the same policy in Flydeck, enter `team_policy:make_policy` in the
+**Policy factory** field before starting, then click **Run policy** or **Step
+policy** in the dashboard. Start with
+`disaster_navigation.policy:example_policy` to check the connection without
+having a trained model yet. Resetting creates a new policy instance. The
+factory and policy run locally as Python code from your team.
+
+## Train with the Python environment
 
 `NavigationEnv` is the same simulation used by the dashboard. It can run
 without a browser or wall-clock delays. Only pass the observation to the policy.
@@ -57,9 +95,18 @@ observation = env.reset(seed=4)
 observation, reward, terminated, truncated, info = env.step("forward")
 ```
 
-Actions are `wait`, `forward`, `reverse`, `left`, and `right`. Observation
-fields are `ranges` (five distances in grid cells), `left` and `right` (audio
-levels), `odor` (target concentration), and `hazard_odor` (hazard concentration).
+Import `ACTIONS`, `RAY_ANGLES`, `RANGE`, and `TICK_SECONDS` from
+`disaster_navigation.sim` for the shared conventions. Actions are `wait`,
+`forward`, `reverse`, `left`, and `right`. Each step represents 0.1 simulated
+seconds. Movement advances 0.18 grid cells per step and turns rotate 15°.
+
+| Observation key | Value |
+| --- | --- |
+| `ranges` | Distances in grid cells at −60°, −30°, 0°, +30°, +60° relative to the robot's heading. Positive angles point right. Maximum distance is 6 cells. |
+| `left`, `right` | Normalized audio levels from 0 to 1. Both can be zero between beacon pulses. |
+| `odor` | Target concentration from 0 to 1. |
+| `hazard_odor` | Hazard concentration from 0 to 1. |
+
 Use `env.sensors.discard("smell")` or `env.sensors.discard("hazard_smell")` to
 disable either odor channel independently. Disabled sight returns `None` and
 disabled audio or odor returns zero. `info["hazard_exposure"]` is cumulative
