@@ -58,7 +58,7 @@ static String wifi_addr;
 static const uint8_t MAGIC[4] = {'F', 'R', 'M', '!'};
 // The laptop's control loop uses 10 pictures a second; capping the rate saves power, which
 // matters on a long USB cable (the board froze or dropped off USB at full rate).
-#define MAX_FPS 15
+#define MAX_FPS 10
 // No picture from the camera for this long: restart the board (the laptop reconnects).
 #define STALL_RESTART_MS 3000
 static bool camera_ok = false;
@@ -86,7 +86,7 @@ static bool start_camera() {
   c.pin_reset = RESET_GPIO_NUM;
   c.xclk_freq_hz = 10000000;  // half the usual clock: less power, still ~15 fps at QVGA
   c.pixel_format = PIXFORMAT_JPEG;
-  c.frame_size = FRAMESIZE_QVGA;  // 320x240: small enough for USB at a good frame rate
+  c.frame_size = FRAMESIZE_VGA;  // 640x480: a target a metre away is still enough pixels
   c.jpeg_quality = 12;
   c.fb_count = 2;
   c.fb_location = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;

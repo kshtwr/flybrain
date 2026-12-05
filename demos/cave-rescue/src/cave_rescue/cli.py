@@ -116,7 +116,12 @@ def build_parser() -> argparse.ArgumentParser:
         help='what the person looks like or holds, e.g. "person" or "yellow flower, flower" '
         "(any name counts). Adds a 'see' cue that works while walking",
     )
-    obj.add_argument("--conf", type=float, default=0.10, help="--target: minimum detection score")
+    obj.add_argument(
+        "--conf",
+        type=float,
+        default=0.07,
+        help="--target: minimum detection score (a sunflower a metre away scored 0.10-0.20)",
+    )
     obj.add_argument(
         "--stop-width",
         type=float,
@@ -128,6 +133,13 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--spin-turn", type=float, default=60.0, help="deg/s: turn in place above")
     st.add_argument("--curve-turn", type=float, default=25.0, help="deg/s: walk in a curve above")
     st.add_argument("--min-gait-s", type=float, default=1.2, help="let a gait run this long")
+    st.add_argument(
+        "--memory-straight-deg",
+        type=float,
+        default=10.0,
+        help="steering from memory (target not seen this moment): walk straight when it was "
+        "within this many degrees of ahead; never turn on the spot",
+    )
     st.add_argument(
         "--turn-sign", type=int, choices=[1, -1], default=1, help="-1 if vtL turns the robot right"
     )
@@ -384,6 +396,15 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                     gait = "up" if blind else looker.gait(now, brain.scan_dir)  # no eyes: wait
                 else:
                     looker.reset()
+                if brain.state == "approach" and not cues:
+                    # Steering from memory only (not seeing it now): a turn on the spot runs at
+                    # least --min-gait-s at ~45 deg/s and overshoots a 10-20 deg error, then
+                    # swings back (seen on the robot). Curve gently, or walk on when near ahead.
+                    tb = brain.target_bearing()
+                    if tb is not None and abs(math.degrees(tb)) < a.memory_straight_deg:
+                        gait = "wkF"
+                    elif gait in ("vtL", "vtR"):
+                        gait = "wkL" if gait == "vtL" else "wkR"
                 close = seen is not None and seen.width >= a.stop_width and bool(cues)
                 if blind and last_width >= 0.8 * a.stop_width:
                     close = True  # it was nearly there when the camera dropped: don't walk into it
