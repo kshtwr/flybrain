@@ -38,6 +38,7 @@
       <label>Seed <input id="seed" type="number" value="0" step="1"></label>
       <button id="reset">Reset course</button>
       <label><input id="reveal" type="checkbox"> Show target</label>
+      <label><input id="hazardOverlay" type="checkbox"> Show hazard plume</label>
     </div>
     <canvas id="map" aria-label="Floor plan with robot position and sight rays"></canvas>
     <div class="drive" aria-label="Drive controls">
@@ -46,7 +47,7 @@
       <button data-move="reverse">Reverse</button>
       <button data-move="right">Turn right</button>
     </div>
-    <p class="hint">Use the arrow keys or drive buttons. Find the source of the intermittent beacon.</p>
+    <p class="hint">Use the arrow keys or drive buttons. Follow the target odor and beacon while avoiding hazard odor.</p>
     <p id="message" role="status">Connecting to the simulator…</p>
   </section>
   <aside>
@@ -54,13 +55,16 @@
     <div class="sensors">
       <label><input data-sensor="sight" type="checkbox" checked> Sight rays</label>
       <label><input data-sensor="hearing" type="checkbox" checked> Hearing</label>
-      <label><input data-sensor="smell" type="checkbox" checked> Smell</label>
+      <label><input data-sensor="smell" type="checkbox" checked> Target smell</label>
+      <label><input data-sensor="hazard_smell" type="checkbox" checked> Hazard smell</label>
       <button id="audio" aria-pressed="false">Enable speaker audio</button>
     </div>
     <div class="reading">Left ear <output id="leftValue"></output><meter id="left" max="1"></meter></div>
     <div class="reading">Right ear <output id="rightValue"></output><meter id="right" max="1"></meter></div>
-    <div class="reading">Odor <output id="odorValue"></output><meter id="odor" max="1"></meter></div>
+    <div class="reading">Target odor <output id="odorValue"></output><meter id="odor" max="1"></meter></div>
+    <div class="reading">Hazard odor <output id="hazard_odorValue"></output><meter id="hazard_odor" max="1"></meter></div>
     <p id="score" class="hint"></p>
+    <p id="exposure" class="hint"></p>
     <p class="hint">Dark blocks are walls. Orange blocks are rubble.</p>
   </aside>
 </main>
@@ -96,6 +100,12 @@
       ctx.lineWidth = 0.025;
       ctx.strokeRect(x, y, 1, 1);
     }));
+    if (el('hazardOverlay').checked) {
+      for (const [x, y, concentration] of frame.hazard_field) {
+        ctx.fillStyle = 'rgba(255, 90, 111, ' + (.1 + concentration * .65) + ')';
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
     if (el('reveal').checked || frame.success) {
       ctx.fillStyle = '#ffce70';
       ctx.beginPath();
@@ -131,14 +141,15 @@
     }
     frame = next;
     draw();
-    for (const name of ['left', 'right', 'odor']) {
+    for (const name of ['left', 'right', 'odor', 'hazard_odor']) {
       el(name).value = next.observation[name];
       el(name + 'Value').value = next.observation[name].toFixed(2);
     }
     document.querySelectorAll('[data-sensor]').forEach(input => {
       input.checked = next.sensors.includes(input.dataset.sensor);
     });
-    el('score').textContent = (next.steps / 10).toFixed(1) + ' s · ' + next.collisions + ' collisions';
+    el('score').textContent = next.seconds.toFixed(1) + ' s · ' + next.collisions + ' collisions';
+    el('exposure').textContent = 'Hazard exposure ' + next.hazard_exposure.toFixed(2);
     el('message').textContent = next.success ? 'Target located.' :
       next.expired ? 'Time limit reached. Reset to try again.' : 'Searching for the beacon';
     updateAudio();
@@ -173,6 +184,7 @@
   el('reset').onclick = () => command({action:'reset', layout:el('layout').value,
     seed:el('seed').valueAsNumber});
   el('reveal').onchange = () => { if (frame) draw(); };
+  el('hazardOverlay').onchange = () => { if (frame) draw(); };
   document.querySelectorAll('[data-sensor]').forEach(input => {
     input.onchange = () => command({action:'sensor', name:input.dataset.sensor, enabled:input.checked});
   });

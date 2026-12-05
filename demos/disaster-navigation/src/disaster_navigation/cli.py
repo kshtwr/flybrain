@@ -24,7 +24,7 @@ def main():
     try:
         if args.floor:
             layouts["Imported floor"] = args.floor.read_text(encoding="utf-8").splitlines()
-        env = NavigationEnv(floor=layouts["Clinic"])
+        env = NavigationEnv("Hazard detour")
         for name, floor in layouts.items():
             NavigationEnv(name, floor=floor)
     except (OSError, ValueError) as exc:

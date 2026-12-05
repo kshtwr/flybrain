@@ -38,6 +38,12 @@ def test_flydeck_launches_and_stops_dashboard(tmp_path):
         assert run["ready"], run
         url = run["url"]
         assert b"Enable speaker audio" in get(url)
+        assert b"Show hazard plume" in get(url)
+        hazard = json.loads(get(url + "api/state"))
+        assert hazard["layout"] == "Hazard detour" and hazard["hazard_field"]
+        assert post(url + "api/command", action="sensor", name="hazard_smell", enabled=False)["ok"]
+        hazard = json.loads(get(url + "api/state"))
+        assert "hazard_smell" not in hazard["sensors"] and "smell" in hazard["sensors"]
         assert post(url + "api/command", action="reset", layout="Nav2 training arena", seed=7)["ok"]
         state = json.loads(get(url + "api/state"))
         assert state["layout"] == "Nav2 training arena" and state["seed"] == 7

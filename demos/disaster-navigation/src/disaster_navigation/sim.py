@@ -6,14 +6,29 @@ from math import cos, exp, floor, hypot, pi, sin
 from random import Random
 
 ACTIONS = ("wait", "forward", "reverse", "left", "right")
-SENSORS = ("sight", "hearing", "smell")
+SENSORS = ("sight", "hearing", "smell", "hazard_smell")
 RAY_ANGLES = (-60, -30, 0, 30, 60)
 RANGE = 6
 MAX_STEPS = 1800
 RADIUS = 0.24
+HAZARD_REACH = 7
+TICK_SECONDS = 0.1
 
-# Walls (#), rubble (x), spawn (S), and possible target positions (T).
+# Walls (#), rubble (x), spawn (S), targets (T), and hazard sources (H).
 FLOORS = {
+    "Hazard detour": (
+        "########################",
+        "#......................#",
+        "#.S........H.........T.#",
+        "#...################...#",
+        "#...################...#",
+        "#...################...#",
+        "#...################...#",
+        "#...################...#",
+        "#......................#",
+        "#......................#",
+        "########################",
+    ),
     "Clinic": (
         "########################",
         "#.......#......#......T#",
@@ -63,13 +78,14 @@ class NavigationEnv:
         if (
             not self.floor
             or not self.floor[0]
-            or any(len(row) != len(self.floor[0]) or set(row) - set("#x.ST") for row in self.floor)
+            or any(len(row) != len(self.floor[0]) or set(row) - set("#x.STH") for row in self.floor)
         ):
-            raise ValueError("Floor must be a rectangular grid of #, x, ., S and T.")
+            raise ValueError("Floor must be a rectangular grid of #, x, ., S, T and H.")
         self.width = len(self.floor[0])
         self.height = len(self.floor)
         starts = self._cells("S")
         self.targets = self._cells("T")
+        self.hazards = self._cells("H")
         if len(starts) != 1 or not self.targets:
             raise ValueError("Floor needs one S and at least one T.")
         self.start = starts[0]
@@ -91,7 +107,9 @@ class NavigationEnv:
         self.target = rng.choice(self.targets)
         self.floor = self.base_floor
         self.odor_distances = self._distances(self.target)
-        for x, y in rng.sample(self.free_cells, min(4, len(self.free_cells))):
+        # Keep designed hazard routes fixed for repeatable avoidance comparisons.
+        rubble_count = 0 if self.hazards else min(4, len(self.free_cells))
+        for x, y in rng.sample(self.free_cells, rubble_count):
             previous = self.floor
             row = self.floor[y]
             self.floor = (*self.floor[:y], row[:x] + "x" + row[x + 1 :], *self.floor[y + 1 :])
@@ -100,6 +118,13 @@ class NavigationEnv:
                 self.odor_distances = distances
             else:
                 self.floor = previous
+        self.hazard_field = {}
+        for source in self.hazards:
+            for cell, distance in self._distances(source).items():
+                if distance < HAZARD_REACH:
+                    concentration = (1 - distance / HAZARD_REACH) ** 2
+                    self.hazard_field[cell] = max(self.hazard_field.get(cell, 0), concentration)
+        self.exposure = 0.0
         self.x, self.y = (coordinate + 0.5 for coordinate in self.start)
         self.heading = 0.0
         self.steps = self.collisions = 0
@@ -119,6 +144,9 @@ class NavigationEnv:
 
     def _solid(self, x, y):
         return not (0 <= x < self.width and 0 <= y < self.height) or self.floor[y][x] in "#x"
+
+    def _hazard_level(self):
+        return self.hazard_field.get((floor(self.x), floor(self.y)), 0.0)
 
     def _fits(self, x, y):
         for row in range(floor(y - RADIUS), floor(y + RADIUS) + 1):
@@ -163,6 +191,7 @@ class NavigationEnv:
             "left": left,
             "right": right,
             "odor": exp(-odor_distance / 12) if "smell" in self.sensors else 0.0,
+            "hazard_odor": self._hazard_level() if "hazard_smell" in self.sensors else 0.0,
         }
 
     def step(self, action):
@@ -184,21 +213,36 @@ class NavigationEnv:
             else:
                 self.collisions += 1
                 reward -= 0.2
+        dose = self._hazard_level() * TICK_SECONDS
+        self.exposure += dose
+        reward -= 2 * dose
         self.success = hypot(self.x - self.target[0] - 0.5, self.y - self.target[1] - 0.5) < 0.5
         if self.success:
             reward += 10
         truncated = self.steps >= MAX_STEPS and not self.success
-        return self.observe(), reward, self.success, truncated, {"collisions": self.collisions}
+        return (
+            self.observe(),
+            reward,
+            self.success,
+            truncated,
+            {
+                "collisions": self.collisions,
+                "hazard_exposure": self.exposure,
+            },
+        )
 
     def frame(self):
         return {
             "layout": self.layout,
-            "floor": [row.replace("S", ".").replace("T", ".") for row in self.floor],
+            "floor": [row.translate(str.maketrans("STH", "...")) for row in self.floor],
+            "hazard_field": [[*cell, level] for cell, level in self.hazard_field.items()],
             "target": self.target,
             "pose": [self.x, self.y, self.heading],
             "seed": self.seed,
             "steps": self.steps,
+            "seconds": self.steps * TICK_SECONDS,
             "collisions": self.collisions,
+            "hazard_exposure": self.exposure,
             "success": self.success,
             "expired": self.steps >= MAX_STEPS and not self.success,
             "sensors": sorted(self.sensors),

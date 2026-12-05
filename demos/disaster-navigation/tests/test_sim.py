@@ -16,11 +16,54 @@ def test_seed_replays_reachable_course(layout):
 def test_odor_reaches_around_wall_and_observations_are_local():
     env = NavigationEnv(floor=("#####", "#S#T#", "#...#", "#####"))
     observation = env.observe()
-    assert observation.keys() == {"ranges", "left", "right", "odor"}
+    assert observation.keys() == {"ranges", "left", "right", "odor", "hazard_odor"}
     assert env.odor_distances[env.start] == 4
     assert 0 < observation["odor"] < 1
     env.sensors.clear()
-    assert env.observe() == {"ranges": None, "left": 0, "right": 0, "odor": 0}
+    assert env.observe() == {"ranges": None, "left": 0, "right": 0, "odor": 0, "hazard_odor": 0}
+
+
+def test_hazard_detour_reduces_exposure_and_improves_reward():
+    def drive(env, route):
+        total_reward = 0
+        for action, repeats in route:
+            for _ in range(repeats):
+                _, reward, done, _, _ = env.step(action)
+                total_reward += reward
+                if done:
+                    return total_reward
+        pytest.fail("Course was not completed")
+
+    direct = NavigationEnv("Hazard detour")
+    direct_reward = drive(direct, [("forward", 110)])
+    detour = NavigationEnv("Hazard detour")
+    detour_reward = drive(
+        detour,
+        [
+            ("right", 6),
+            ("forward", 34),
+            ("left", 6),
+            ("forward", 106),
+            ("left", 6),
+            ("forward", 34),
+        ],
+    )
+    assert direct.collisions == detour.collisions == 0
+    assert direct.steps < detour.steps
+    assert direct.exposure > detour.exposure == 0
+    assert detour_reward > direct_reward
+
+
+def test_hazard_sensor_can_be_disabled_without_removing_exposure():
+    env = NavigationEnv(floor=("#####", "#SHT#", "#####"))
+    assert env.observe()["hazard_odor"] > 0
+    env.sensors.discard("hazard_smell")
+    observation, reward, _, _, info = env.step("wait")
+    assert observation["hazard_odor"] == 0 < observation["odor"]
+    assert info["hazard_exposure"] > 0
+    assert reward < -0.01
+    env.reset()
+    assert env.exposure == 0
 
 
 def test_collision_reward_and_success():
