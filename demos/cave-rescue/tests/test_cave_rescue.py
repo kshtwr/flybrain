@@ -290,3 +290,36 @@ def test_camera_path_sees_the_wave_and_drives_the_robot():
 def test_robot_without_a_camera_says_so(monkeypatch):
     monkeypatch.setattr("cave_rescue.camera.find_camera_port", lambda skip=(): None)
     assert main(["--port", "/dev/null-robot", "--http-port", "0"]) == 4
+
+
+def test_frame_parser_reads_camera_test_framing():
+    """firmware/xiao-esp32s3/camera_test sends FRM! + uint32 length; cave_cam sends FRAME n."""
+    import struct
+
+    from cave_rescue.camera import FrameParser
+
+    jpeg = b"\xff\xd8" + b"x" * 50 + b"\xff\xd9"
+    data = (
+        b"# hello\n"
+        + b"FRM!"
+        + struct.pack("<I", len(jpeg))
+        + jpeg
+        + b"FRAME %d\n" % len(jpeg)
+        + jpeg
+        + b"FRM!"
+        + struct.pack("<I", len(jpeg))
+        + jpeg
+    )
+    p, out = FrameParser(), []
+    for i in range(0, len(data), 5):  # arrives in small pieces
+        out += p.feed(data[i : i + 5])
+    assert out == [jpeg, jpeg, jpeg]
+    assert p.messages == ["# hello"]
+
+
+def test_see_cue_steers_like_wave():
+    """The YOLO-World 'see' cue counts as vision: a target 20 deg left turns the dog left."""
+    b = Brain("vision", tools=False)
+    turns = [b.decide(Senses(cues=[Cue("see", math.radians(20), 0.6)]))["turn"] for _ in range(5)]
+    assert b.state == "approach"
+    assert turns[-1] > 0

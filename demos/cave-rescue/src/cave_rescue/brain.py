@@ -78,15 +78,16 @@ SENSES = ("wave", "help", "warm", "smell", "hazard")  # waving, hearing, heat, t
 
 
 class Brain:
-    WEIGHTS: ClassVar[dict[str, float]] = {"help": 1.0, "wave": 1.0, "warm": 1.2}
+    # "see": the target found by name in the camera picture (objects.py, robot only)
+    WEIGHTS: ClassVar[dict[str, float]] = {"help": 1.0, "wave": 1.0, "warm": 1.2, "see": 1.2}
     MODES: ClassVar[dict[str, set[str]]] = {
         "full": set(SENSES),
         "full-no-hazard": set(SENSES) - {"hazard"},
-        "vision": {"wave"},
+        "vision": {"wave", "see"},
         "hearing": {"help"},
         "thermal": {"warm"},
         "smell": {"smell"},
-        "vision+hearing": {"wave", "help"},
+        "vision+hearing": {"wave", "see", "help"},
         "hearing+smell": {"help", "smell", "hazard"},
     }
     HAZARD_BACK = 0.6  # hazard smell this strong: back out

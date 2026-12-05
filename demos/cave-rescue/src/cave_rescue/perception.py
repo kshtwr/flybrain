@@ -29,7 +29,7 @@ def wrap(a: float) -> float:
 
 @dataclass
 class Cue:
-    kind: str  # 'help' | 'wave' | 'warm'
+    kind: str  # 'help' | 'wave' | 'warm' | 'see'
     bearing: float  # radians relative to where the robot faces; + = to the left
     conf: float  # 0..1
 

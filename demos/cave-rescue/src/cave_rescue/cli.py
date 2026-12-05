@@ -96,7 +96,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help="turn the image clockwise by this much (how the camera sits on the dog)",
     )
+    cam.add_argument(
+        "--mirror",
+        action="store_true",
+        help="flip the picture left-right (a XIAO on one Bittle's head was found mirrored: "
+        "a target on the dog's right showed on the picture's left)",
+    )
     cam.add_argument("--warmup-s", type=float, default=2.0, help="ignore the first frames")
+
+    obj = p.add_argument_group("seeing the target by name (YOLO-World; see objects.py)")
+    obj.add_argument(
+        "--target",
+        default="",
+        help='what the person looks like or holds, e.g. "person" or "yellow flower, flower" '
+        "(any name counts). Adds a 'see' cue that works while walking",
+    )
+    obj.add_argument("--conf", type=float, default=0.10, help="--target: minimum detection score")
+    obj.add_argument(
+        "--stop-width",
+        type=float,
+        default=0.6,
+        help="--target: found when its box is this wide (share of the picture): stand",
+    )
 
     st = p.add_argument_group("gaits")
     st.add_argument("--spin-turn", type=float, default=60.0, help="deg/s: turn in place above")
@@ -153,8 +174,8 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
             compare_brains(a.benchmark, senses, hidden=False)
             compare_brains(a.benchmark, senses, hidden=True)
         return 0
-    if not a.mock and "wave" not in Brain.MODES[senses]:
-        return fail(2, "on the robot the camera's waving is the only sense: use --senses vision")
+    if not a.mock and not ({"wave", "see"} & Brain.MODES[senses]):
+        return fail(2, "on the robot the camera is the only sense: use --senses vision")
 
     # Safety rule 1: the first Ctrl-C / Stop / SIGTERM only asks the loop to finish.
     stop = threading.Event()
@@ -227,6 +248,14 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
     legs = Legs(bot if walking else None, a.min_gait_s, a.turn_sign)
     brain = Brain(senses, tools=a.mock, steer=a.brain)
     wave = WaveDetector(fov_deg=a.camera_fov)
+    seer = None
+    if a.target and not a.mock:
+        from .objects import ObjectSeer
+
+        names = [n.strip() for n in a.target.split(",") if n.strip()]
+        print(f"loading YOLO-World for {names} ...", flush=True)
+        seer = ObjectSeer(names, a.conf, a.camera_fov, a.rotate, a.mirror)
+    seen = None
     looker = LookAndTurn()
     cave = None
     seed = a.seed
@@ -264,6 +293,7 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
         while not stop.wait(max(0.0, DT - (time.monotonic() - last))):
             now = time.monotonic()
             last = now
+            close = False  # robot: the seen target fills the view
             if a.duration and now - t0 > a.duration:
                 break
             frame = dict(info, t=round(now - t0, 1), rescues=rescues)
@@ -306,9 +336,12 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                     from .camera import to_gray
 
                     try:
-                        gray = to_gray(jpeg, a.rotate)
+                        gray = to_gray(jpeg, a.rotate, a.mirror)
                     except Exception:  # noqa: BLE001 - a torn frame: skip it
                         gray = None
+                    shown = jpeg
+                    if seer is not None and gray is not None:
+                        seen, shown = seer.look(jpeg)  # works while walking, unlike waving
                     if gray is not None:
                         light, bright = light_level(gray)
                         if legs.current != "up":
@@ -316,8 +349,10 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                         else:
                             cue = wave.update(gray)
                             cues = [cue] if cue else []
+                        if seen is not None:
+                            cues.append(seen.cue)
                     if now - last_pub_jpeg > 0.2:  # 5 pictures a second to the dashboard
-                        frame["jpeg"] = base64.b64encode(jpeg).decode("ascii")
+                        frame["jpeg"] = base64.b64encode(shown).decode("ascii")
                         last_pub_jpeg = now
                 s = Senses(cues=cues, light=light)
                 act = brain.decide(s)
@@ -326,6 +361,14 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                     gait = looker.gait(now, brain.scan_dir)
                 else:
                     looker.reset()
+                close = seen is not None and seen.width >= a.stop_width and bool(cues)
+                if close:  # the target fills the view: found, stand by it
+                    gait = "up"
+                frame["seen"] = (
+                    None
+                    if not cues or seen is None
+                    else [seen.label, round(seen.score, 2), round(seen.width, 2)]
+                )
                 legs.want(gait, now)
                 frame.update(light=light, brightness=None if bright is None else round(bright))
                 frame.update(motion=round(wave.motion, 3), frames=camera.frames)
@@ -334,7 +377,7 @@ def main(argv: list[str] | None = None, camera=None, bot=None) -> int:
                 elif light == "dark":
                     status.state("attention", "too dark for the camera: add light")
             frame.update(
-                state="found" if found_at else brain.state,
+                state="found" if (found_at or close) else brain.state,
                 gait=gait,
                 gait_running=legs.current,
                 commands_sent=legs.sent,

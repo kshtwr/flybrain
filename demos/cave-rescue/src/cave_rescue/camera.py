@@ -1,10 +1,12 @@
 """The XIAO ESP32-S3 Sense camera on its USB cable.
 
-It runs ``firmware/xiao-esp32s3/cave_cam``, which writes every frame to the USB serial port as
+It runs either XIAO firmware in this repo; the parser takes both framings:
 
-    FRAME <n>\\n<n bytes of JPEG>
+    firmware/xiao-esp32s3/cave_cam     FRAME <n>\\n<n bytes of JPEG>
+    firmware/xiao-esp32s3/camera_test  FRM! <uint32 little-endian n> <n bytes of JPEG>
+                                       (tested on a XIAO on a Bittle: about 28 frames a second)
 
-and nothing else (text lines starting with ``#`` are its own messages, printed here). The
+Text lines starting with ``#`` are the firmware's own messages, printed here. The
 laptop keeps the newest frame and turns it into a grayscale array for the perception code.
 """
 
@@ -18,6 +20,7 @@ import numpy as np
 
 ESPRESSIF_VID = 0x303A  # the ESP32-S3's own USB port
 MAX_FRAME = 200_000
+BIN_MAGIC = b"FRM!"  # camera_test's binary header
 
 
 class FrameParser:
@@ -33,6 +36,17 @@ class FrameParser:
         out = []
         while True:
             if self.need is None:
+                # camera_test: a binary header that may come before any newline
+                m = self.buf.find(BIN_MAGIC)
+                nl = self.buf.find(b"\n")
+                if m >= 0 and (nl < 0 or m < nl):
+                    if len(self.buf) < m + 8:
+                        return out
+                    n = int.from_bytes(self.buf[m + 4 : m + 8], "little")
+                    del self.buf[: m + 8]
+                    if 0 < n <= MAX_FRAME:
+                        self.need = n
+                    continue
                 nl = self.buf.find(b"\n")
                 if nl < 0:
                     if len(self.buf) > 4096:  # no header in sight: drop the junk
@@ -75,13 +89,16 @@ def usb_ports() -> list[str]:
     return [p.device for p in list_ports.comports() if p.vid is not None]
 
 
-def to_gray(jpeg: bytes, rotate: int = 0) -> np.ndarray:
-    """JPEG -> 2-D uint8 array, turned ``rotate`` degrees clockwise."""
+def to_gray(jpeg: bytes, rotate: int = 0, mirror: bool = False) -> np.ndarray:
+    """JPEG -> 2-D uint8 array, turned ``rotate`` degrees clockwise, then flipped left-right if
+    ``mirror``."""
     from PIL import Image
 
     img = Image.open(io.BytesIO(jpeg)).convert("L")
     if rotate:
         img = img.rotate(-rotate, expand=True)
+    if mirror:
+        img = img.transpose(Image.FLIP_LEFT_RIGHT)
     return np.asarray(img)
 
 
