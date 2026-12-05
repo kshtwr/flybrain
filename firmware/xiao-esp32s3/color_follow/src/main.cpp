@@ -8,20 +8,25 @@
 //   target big (close)       -> stand (kbalance)
 //   target lost 0.5 s        -> stand;  lost 3 s -> rest (d)
 //
-// Wiring (dog UART2 socket "GND +5V TX2(10) RX2(9)" -> XIAO):
-//   TX2 -> D7 (RX),  RX2 -> D6 (TX),  GND -> GND,  +5V -> 5V only when the XIAO's USB is unplugged.
+// Link to the dog, both at once (whichever is there works):
+//  - Bluetooth LE: the XIAO connects to the dog by name (default "BittleCD"; "n NAME" over USB,
+//    saved). The dog takes one Bluetooth connection: close the phone app / laptop demos first.
+//  - Wire (dog UART2 socket "GND +5V TX2(10) RX2(9)" -> XIAO):
+//    TX2 -> D7 (RX),  RX2 -> D6 (TX),  GND -> GND,  +5V -> 5V only with the XIAO's USB unplugged.
 //
 // On USB it also streams a debug view (matched pixels painted magenta) that ../camera_test/viewer.py
 // shows, plus "# ..." status lines. USB commands (one per line):
 //   p                     pause (dog rests)        g  go
 //   r hmin hmax smin smax vmin   colour range       o N  camera orientation (see below)
-// "r" and "o" are saved in flash, so the XIAO keeps them when it runs on the dog's battery.
+//   n NAME                dog's Bluetooth name (part of it is enough, e.g. BittleCD)
+// "r", "o" and "n" are saved in flash, so the XIAO keeps them when it runs on the dog's battery.
 // The BOOT button toggles pause too.
 
 #include <Arduino.h>
 #include "esp_camera.h"
 #include "img_converters.h"
 #include <Preferences.h>
+#include <BLEDevice.h>
 
 // ---- settings ------------------------------------------------------------------------------
 // The colour range to follow, as hue (degrees, wraps through 0) / saturation / brightness.
@@ -40,6 +45,71 @@ static float hue_min, hue_max, sat_min, sat_max, val_min;
 // 1 = -x (mirrored), 2 = +y (down in the image), 3 = -y (up in the image; camera turned 90).
 static int orient = 0;
 static Preferences prefs;
+static String dog_name = "BittleCD";  // matched case-insensitively inside the advertised name
+
+// ---- Bluetooth LE link to the dog (Nordic UART service, as the laptop demos use) ----------
+static BLEUUID NUS_SERVICE("6e400001-b5a3-f393-e0a9-e50e24dcca9e");
+static BLEUUID NUS_RX("6e400002-b5a3-f393-e0a9-e50e24dcca9e");  // XIAO -> dog
+static BLEClient *ble_client = nullptr;
+static BLERemoteCharacteristic *ble_rx = nullptr;
+static volatile bool ble_ok = false;
+static String ble_seen_name = "";
+
+static bool ble_connect_once() {
+  BLEScan *scan = BLEDevice::getScan();
+  scan->setActiveScan(true);
+  BLEScanResults found = scan->start(4, false);
+  String want = dog_name;
+  want.toLowerCase();
+  for (int i = 0; i < found.getCount(); i++) {
+    BLEAdvertisedDevice d = found.getDevice(i);
+    if (!d.haveName()) continue;
+    String nm = d.getName().c_str();
+    String low = nm;
+    low.toLowerCase();
+    if (low.indexOf(want) < 0) continue;
+    if (Serial) Serial.printf("# ble: found %s, connecting\n", nm.c_str());
+    if (!ble_client) ble_client = BLEDevice::createClient();
+    if (!ble_client->connect(&d)) continue;
+    BLERemoteService *svc = ble_client->getService(NUS_SERVICE);
+    BLERemoteCharacteristic *rx = svc ? svc->getCharacteristic(NUS_RX) : nullptr;
+    if (!rx) {
+      ble_client->disconnect();
+      continue;
+    }
+    ble_rx = rx;
+    ble_seen_name = nm;
+    scan->clearResults();
+    return true;
+  }
+  scan->clearResults();
+  return false;
+}
+
+static void ble_task(void *) {
+  BLEDevice::init("flybrain-xiao");
+  while (true) {
+    if (!ble_ok) {
+      if (ble_connect_once()) {
+        ble_ok = true;
+        if (Serial) Serial.printf("# ble: connected to %s\n", ble_seen_name.c_str());
+      } else if (Serial) {
+        Serial.printf("# ble: no dog named like '%s' found, retrying\n", dog_name.c_str());
+      }
+    } else if (!ble_client->isConnected()) {
+      ble_ok = false;
+      ble_rx = nullptr;
+      if (Serial) Serial.println("# ble: disconnected");
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
+  }
+}
+
+static void ble_send(const char *cmd) {
+  if (!ble_ok || !ble_rx) return;
+  String m = String(cmd) + "\n";
+  ble_rx->writeValue((uint8_t *)m.c_str(), m.length(), false);  // commands are < 20 bytes
+}
 #define MIN_FRAC 0.004f        // fraction of the image that must match to count as "seen"
 #define CLOSE_FRAC 0.18f       // this much of the image = close enough, stop
 #define TURN_IN_PLACE_X 0.45f  // |x| above this: turn on the spot (x is -1 left .. +1 right)
@@ -94,8 +164,8 @@ static bool matches(uint16_t p) {
 }
 
 static void print_range() {
-  Serial.printf("# range: hue %.0f..%.0f  sat %.2f..%.2f  val >= %.2f  orient %d\n", hue_min,
-                hue_max, sat_min, sat_max, val_min, orient);
+  Serial.printf("# range: hue %.0f..%.0f  sat %.2f..%.2f  val >= %.2f  orient %d  dog '%s'\n",
+                hue_min, hue_max, sat_min, sat_max, val_min, orient, dog_name.c_str());
 }
 
 static void load_settings() {
@@ -106,6 +176,7 @@ static void load_settings() {
   sat_max = prefs.getFloat("smax", DEF_SAT_MAX);
   val_min = prefs.getFloat("vmin", DEF_VAL_MIN);
   orient = prefs.getInt("orient", 0);
+  dog_name = prefs.getString("dog", "BittleCD");
 }
 
 static void save_settings() {
@@ -115,6 +186,7 @@ static void save_settings() {
   prefs.putFloat("smax", sat_max);
   prefs.putFloat("vmin", val_min);
   prefs.putInt("orient", orient);
+  prefs.putString("dog", dog_name);
 }
 
 static void send_dog(const char *cmd, bool force = false) {
@@ -123,6 +195,7 @@ static void send_dog(const char *cmd, bool force = false) {
   if (!force && now - current_since < MIN_HOLD_MS) return;
   Serial1.print(cmd);
   Serial1.print('\n');
+  ble_send(cmd);
   current = cmd;
   current_since = now;
   if (Serial) Serial.printf("# -> dog: %s\n", cmd);
@@ -154,6 +227,7 @@ void setup() {
   Serial1.begin(DOG_BAUD, SERIAL_8N1, DOG_RX_PIN, DOG_TX_PIN);
   pinMode(BOOT_BTN, INPUT_PULLUP);
   load_settings();
+  xTaskCreatePinnedToCore(ble_task, "ble", 8192, nullptr, 1, nullptr, 0);
   delay(1500);
   Serial.println("# color_follow");
   print_range();
@@ -193,6 +267,12 @@ void loop() {
     } else if (line.startsWith("o ")) {
       int o = line.substring(2).toInt();
       if (o >= 0 && o <= 3) { orient = o; save_settings(); }
+      print_range();
+    } else if (line.startsWith("n ")) {
+      dog_name = line.substring(2);
+      dog_name.trim();
+      save_settings();
+      if (ble_ok && ble_client) ble_client->disconnect();  // reconnect to the new name
       print_range();
     } else if (line == "r" || line == "o") {
       print_range();
@@ -258,8 +338,8 @@ void loop() {
       Serial.write(jpg, len);
       free(jpg);
     }
-    Serial.printf("# %s seen=%d x=%+.2f area=%.3f cmd=%s\n", paused ? "PAUSED" : "running", seen,
-                  tx, frac, current);
+    Serial.printf("# %s seen=%d x=%+.2f area=%.3f cmd=%s ble=%s\n", paused ? "PAUSED" : "running",
+                  seen, tx, frac, current, ble_ok ? "on" : "off");
   }
   frame_no++;
 }
