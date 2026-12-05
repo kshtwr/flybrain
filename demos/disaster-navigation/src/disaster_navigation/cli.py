@@ -4,6 +4,7 @@ import argparse
 import json
 import signal
 import webbrowser
+from base64 import b64encode
 from importlib.resources import files
 from pathlib import Path
 from threading import Event, Lock
@@ -62,15 +63,17 @@ def main():
     hub = FrameHub()
     lock = Lock()
     stop = Event()
+    episode = 0
 
     def publish():
         frame = env.frame()
         frame["layouts"] = list(layouts)
         frame["policy"] = reference
+        frame["episode"] = episode
         hub.publish(frame)
 
     def on_command(command):
-        nonlocal env, policy
+        nonlocal env, episode, policy
         with lock:
             try:
                 match command.get("action"):
@@ -85,6 +88,7 @@ def main():
                         replacement.sensors = env.sensors.copy()
                         policy = make_policy(factory) if factory else None
                         env = replacement
+                        episode += 1
                     case "sensor":
                         name = command.get("name")
                         enabled = command.get("enabled")
@@ -110,7 +114,9 @@ def main():
             return {"ok": True}
 
     publish()
-    page = files(__package__).joinpath("static", "index.html").read_bytes()
+    static = files(__package__).joinpath("static")
+    page = static.joinpath("index.html").read_bytes()
+    page = page.replace(b"__HELP_CALL_WAV__", b64encode(static.joinpath("help.wav").read_bytes()))
     try:
         server = DashboardServer(hub, on_command, port=args.http_port, page=page).start()
     except OSError as exc:

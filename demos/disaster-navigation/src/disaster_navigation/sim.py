@@ -13,6 +13,8 @@ MAX_STEPS = 1800
 RADIUS = 0.24
 HAZARD_REACH = 7
 TICK_SECONDS = 0.1
+CALL_PERIOD_STEPS = 24
+CALL_ACTIVE_STEPS = 4
 
 # Walls (#), rubble (x), spawn (S), targets (T), and hazard sources (H).
 FLOORS = {
@@ -172,7 +174,7 @@ class NavigationEnv:
         dx, dy = tx - self.x, ty - self.y
         distance = hypot(dx, dy)
         left = right = 0.0
-        if "hearing" in self.sensors and self.steps % 24 < 4:
+        if "hearing" in self.sensors and self.steps % CALL_PERIOD_STEPS < CALL_ACTIVE_STEPS:
             # Count distinct occupied cells between the listener and the emitter.
             samples = max(1, int(distance * 10))
             crossed = {
@@ -240,6 +242,7 @@ class NavigationEnv:
             "pose": [self.x, self.y, self.heading],
             "seed": self.seed,
             "steps": self.steps,
+            "call_index": self.steps // CALL_PERIOD_STEPS,
             "seconds": self.steps * TICK_SECONDS,
             "collisions": self.collisions,
             "hazard_exposure": self.exposure,

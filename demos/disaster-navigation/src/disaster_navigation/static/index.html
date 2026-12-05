@@ -53,7 +53,7 @@
       <button id="stepPolicy">Step policy</button>
       <span id="policyName" class="hint"></span>
     </div>
-    <p class="hint">Use the arrow keys or drive buttons. Follow the target odor and beacon while avoiding hazard odor.</p>
+    <p class="hint">Use the arrow keys or drive buttons. Follow the call for help and target odor while avoiding hazard odor.</p>
     <p id="message" role="status">Connecting to the simulator…</p>
   </section>
   <aside>
@@ -80,7 +80,8 @@
   const ctx = canvas.getContext('2d');
   const scale = 32;
   const keys = {ArrowUp:'forward', ArrowDown:'reverse', ArrowLeft:'left', ArrowRight:'right'};
-  let frame, audio, oscillator, pan, volume, move = 'wait', busy = false, audioOn = false;
+  let frame, audio, callBuffer, callSource, playedCall, pan, volume;
+  let move = 'wait', busy = false, audioOn = false;
   let policyRunning = false;
 
   async function command(payload) {
@@ -163,35 +164,59 @@
     el('score').textContent = next.seconds.toFixed(1) + ' s · ' + next.collisions + ' collisions';
     el('exposure').textContent = 'Hazard exposure ' + next.hazard_exposure.toFixed(2);
     el('message').textContent = next.success ? 'Target located.' :
-      next.expired ? 'Time limit reached. Reset to try again.' : 'Searching for the beacon';
+      next.expired ? 'Time limit reached. Reset to try again.' : 'Listening for a call for help';
     updateAudio();
   }
 
   function updateAudio() {
-    if (!audio || !frame) return;
+    if (!callBuffer || !frame) return;
     const {left, right} = frame.observation;
     const total = left + right;
-    const level = audioOn && !frame.success && !frame.expired ? total * .26 : 0;
+    const level = audioOn && !frame.success && !frame.expired ? total : 0;
     volume.gain.setTargetAtTime(level, audio.currentTime, .025);
     pan.pan.setTargetAtTime(total ? (right - left) / total : 0, audio.currentTime, .025);
+    const call = frame.episode + ':' + frame.call_index;
+    if (level > 0 && call !== playedCall) {
+      if (callSource) callSource.stop();
+      const source = audio.createBufferSource();
+      source.buffer = callBuffer;
+      source.connect(volume);
+      source.onended = () => {
+        source.disconnect();
+        if (callSource === source) callSource = undefined;
+      };
+      callSource = source;
+      playedCall = call;
+      source.start();
+    }
   }
 
   el('audio').onclick = async () => {
-    if (!audio) {
-      audio = new AudioContext();
-      oscillator = audio.createOscillator();
-      volume = audio.createGain();
-      pan = audio.createStereoPanner();
-      oscillator.frequency.value = 540;
-      volume.gain.value = 0;
-      oscillator.connect(volume).connect(pan).connect(audio.destination);
-      oscillator.start();
+    const button = el('audio');
+    button.disabled = true;
+    try {
+      if (!audio) {
+        audio = new AudioContext();
+        volume = audio.createGain();
+        pan = audio.createStereoPanner();
+        volume.gain.value = 0;
+        volume.connect(pan).connect(audio.destination);
+      }
+      await audio.resume();
+      if (!callBuffer) {
+        const wav = Uint8Array.from(atob('__HELP_CALL_WAV__'), byte => byte.charCodeAt(0));
+        callBuffer = await audio.decodeAudioData(wav.buffer);
+      }
+      audioOn = !audioOn;
+      button.setAttribute('aria-pressed', audioOn);
+      button.textContent = audioOn ? 'Mute speaker audio' : 'Enable speaker audio';
+      updateAudio();
+    } catch (error) {
+      button.textContent = 'Retry speaker audio';
+      button.title = error.message;
+    } finally {
+      button.disabled = false;
     }
-    await audio.resume();
-    audioOn = !audioOn;
-    el('audio').setAttribute('aria-pressed', audioOn);
-    el('audio').textContent = audioOn ? 'Mute speaker audio' : 'Enable speaker audio';
-    updateAudio();
   };
   function setPolicyRunning(running) {
     policyRunning = running;

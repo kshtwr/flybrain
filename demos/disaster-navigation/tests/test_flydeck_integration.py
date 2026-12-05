@@ -1,5 +1,9 @@
 import json
+import re
 import time
+import wave
+from base64 import b64decode
+from io import BytesIO
 from urllib.request import Request, urlopen
 
 from flydeck.hub import Hub, HubServer
@@ -43,8 +47,15 @@ def test_flydeck_launches_and_stops_dashboard(tmp_path):
         run = wait_for_run(server.url, lambda run: run["ready"] or not run["active"])
         assert run["ready"], run
         url = run["url"]
-        assert b"Enable speaker audio" in get(url)
-        assert b"Show hazard plume" in get(url)
+        page = get(url)
+        assert b"Enable speaker audio" in page
+        assert b"Show hazard plume" in page
+        payload = re.search(rb"atob\('([A-Za-z0-9+/=]+)'\)", page)
+        assert payload is not None
+        with wave.open(BytesIO(b64decode(payload[1]))) as clip:
+            assert clip.getnchannels() == 1
+            assert clip.getnframes() / clip.getframerate() == 0.4
+            assert any(clip.readframes(clip.getnframes()))
         hazard = json.loads(get(url + "api/state"))
         assert hazard["layout"] == "Hazard detour" and hazard["hazard_field"]
         assert hazard["policy"] == reference

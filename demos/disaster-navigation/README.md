@@ -1,7 +1,7 @@
 # Disaster navigation
 
 Play a top-down rescue course in Flydeck. The robot can detect obstacles with five
-range rays, listen for an intermittent stereo beacon, follow a target odor, and
+range rays, listen for an intermittent stereo call for help, follow a target odor, and
 avoid a separate hazard odor. The goal is to locate the target with low exposure.
 
 ## Play in Flydeck
@@ -12,7 +12,7 @@ and press **Reload list**. Select **Disaster navigation**, tick **Try in simulat
 then press **Start**.
 
 Drive with the arrow keys or on-screen buttons. Click **Enable speaker audio**
-to hear the beacon. The left and right meters show the readings passed to the
+to hear the target say “Help!” from the robot's perspective. The left and right meters show the readings passed to the
 policy. Toggle any sensor and reuse the same course and seed to compare runs.
 Change the seed and select **Reset course** to vary rubble and the target location.
 The simulator runs offline after the Python workspace is installed.
@@ -31,7 +31,11 @@ The map was cropped to known free space, downsampled, thresholded, and given a
 closed boundary, start, targets, and rubble. See the [map license](src/disaster_navigation/maps/LICENSE-Nav2.txt).
 
 The robot has a circular collision footprint. Sound attenuates with distance and
-occupied cells along the path and is panned according to robot heading. The odor
+occupied cells along the path and is panned according to robot heading. The
+target calls for 0.4 simulated seconds every 2.4 seconds. The policy receives
+the left and right levels; speech recognition is outside this sensor model.
+The bundled English “Help!” clip was synthesized with
+[meSpeak](https://www.masswerk.at/mespeak/) and trimmed to 0.4 seconds. The odor
 readings fall off with traversable distance to their sources, so they follow
 open passages. Hazard odor has a shorter range. Its concentration is integrated
 over time as exposure, and each increment reduces the training reward. These
@@ -103,7 +107,7 @@ seconds. Movement advances 0.18 grid cells per step and turns rotate 15°.
 | Observation key | Value |
 | --- | --- |
 | `ranges` | Distances in grid cells at −60°, −30°, 0°, +30°, +60° relative to the robot's heading. Positive angles point right. Maximum distance is 6 cells. |
-| `left`, `right` | Normalized audio levels from 0 to 1. Both can be zero between beacon pulses. |
+| `left`, `right` | Normalized audio levels from 0 to 1. Both are zero between calls. |
 | `odor` | Target concentration from 0 to 1. |
 | `hazard_odor` | Hazard concentration from 0 to 1. |
 
