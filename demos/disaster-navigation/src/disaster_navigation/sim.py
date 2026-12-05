@@ -1,0 +1,206 @@
+"""Deterministic 2D navigation environment with local sensor observations."""
+
+from collections import deque
+from importlib.resources import files
+from math import cos, exp, floor, hypot, pi, sin
+from random import Random
+
+ACTIONS = ("wait", "forward", "reverse", "left", "right")
+SENSORS = ("sight", "hearing", "smell")
+RAY_ANGLES = (-60, -30, 0, 30, 60)
+RANGE = 6
+MAX_STEPS = 1800
+RADIUS = 0.24
+
+# Walls (#), rubble (x), spawn (S), and possible target positions (T).
+FLOORS = {
+    "Clinic": (
+        "########################",
+        "#.......#......#......T#",
+        "#.......#..x...#.......#",
+        "#.......#......#.......#",
+        "#.......#..............#",
+        "###..####..#############",
+        "#......................#",
+        "#..S......xx...........#",
+        "#......................#",
+        "#####..######..####..###",
+        "#........#.......#.....#",
+        "#....x...#.......#.....#",
+        "#....................T.#",
+        "########################",
+    ),
+    "Underground station": (
+        "########################",
+        "#S.......#............T#",
+        "#........#..x..........#",
+        "#..x.....#......#####..#",
+        "#........#......#......#",
+        "#........###..###......#",
+        "###..#####.............#",
+        "#.................x....#",
+        "#.....##..##############",
+        "#.....#................#",
+        "#..x..#..xx............#",
+        "#.................T....#",
+        "########################",
+    ),
+    "Nav2 training arena": tuple(
+        files(__package__)
+        .joinpath("maps", "nav2_arena.txt")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ),
+}
+
+
+class NavigationEnv:
+    """Pass only reset/step observations to the policy. Map and pose are for display."""
+
+    def __init__(self, layout="Clinic", seed=0, *, floor=None):
+        self.layout = layout
+        self.floor = tuple(FLOORS[layout] if floor is None else floor)
+        if (
+            not self.floor
+            or not self.floor[0]
+            or any(len(row) != len(self.floor[0]) or set(row) - set("#x.ST") for row in self.floor)
+        ):
+            raise ValueError("Floor must be a rectangular grid of #, x, ., S and T.")
+        self.width = len(self.floor[0])
+        self.height = len(self.floor)
+        starts = self._cells("S")
+        self.targets = self._cells("T")
+        if len(starts) != 1 or not self.targets:
+            raise ValueError("Floor needs one S and at least one T.")
+        self.start = starts[0]
+        if not set(self.targets).issubset(self._distances(self.start)):
+            raise ValueError("Every target must be reachable from the starting cell.")
+        self.base_floor = self.floor
+        self.free_cells = self._cells(".")
+        self.sensors = set(SENSORS)
+        self.reset(seed)
+
+    def _cells(self, marker):
+        return [
+            (x, y) for y, row in enumerate(self.floor) for x, c in enumerate(row) if c == marker
+        ]
+
+    def reset(self, seed=0):
+        self.seed = seed
+        rng = Random(seed)
+        self.target = rng.choice(self.targets)
+        self.floor = self.base_floor
+        self.odor_distances = self._distances(self.target)
+        for x, y in rng.sample(self.free_cells, min(4, len(self.free_cells))):
+            previous = self.floor
+            row = self.floor[y]
+            self.floor = (*self.floor[:y], row[:x] + "x" + row[x + 1 :], *self.floor[y + 1 :])
+            distances = self._distances(self.target)
+            if self.start in distances:
+                self.odor_distances = distances
+            else:
+                self.floor = previous
+        self.x, self.y = (coordinate + 0.5 for coordinate in self.start)
+        self.heading = 0.0
+        self.steps = self.collisions = 0
+        self.success = False
+        return self.observe()
+
+    def _distances(self, origin):
+        distances = {origin: 0}
+        frontier = deque([origin])
+        while frontier:
+            x, y = frontier.popleft()
+            for cell in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if cell not in distances and not self._solid(*cell):
+                    distances[cell] = distances[x, y] + 1
+                    frontier.append(cell)
+        return distances
+
+    def _solid(self, x, y):
+        return not (0 <= x < self.width and 0 <= y < self.height) or self.floor[y][x] in "#x"
+
+    def _fits(self, x, y):
+        for row in range(floor(y - RADIUS), floor(y + RADIUS) + 1):
+            for col in range(floor(x - RADIUS), floor(x + RADIUS) + 1):
+                if self._solid(col, row):
+                    dx = max(col - x, x - col - 1, 0)
+                    dy = max(row - y, y - row - 1, 0)
+                    if hypot(dx, dy) < RADIUS:
+                        return False
+        return True
+
+    def _ray(self, angle):
+        for i in range(1, 61):
+            distance = i / 10
+            if self._solid(
+                floor(self.x + cos(angle) * distance), floor(self.y + sin(angle) * distance)
+            ):
+                return distance
+        return RANGE
+
+    def observe(self):
+        tx, ty = (coordinate + 0.5 for coordinate in self.target)
+        dx, dy = tx - self.x, ty - self.y
+        distance = hypot(dx, dy)
+        left = right = 0.0
+        if "hearing" in self.sensors and self.steps % 24 < 4:
+            # Count distinct occupied cells between the listener and the emitter.
+            samples = max(1, int(distance * 10))
+            crossed = {
+                (int(self.x + dx * i / samples), int(self.y + dy * i / samples))
+                for i in range(1, samples)
+            }
+            attenuation = 0.72 ** sum(self._solid(*cell) for cell in crossed)
+            level = attenuation / (1 + distance * 0.16)
+            pan = (dy * cos(self.heading) - dx * sin(self.heading)) / max(distance, 0.01)
+            left, right = level * (1 - pan) / 2, level * (1 + pan) / 2
+        odor_distance = self.odor_distances.get((int(self.x), int(self.y)), float("inf"))
+        return {
+            "ranges": [self._ray(self.heading + angle * pi / 180) for angle in RAY_ANGLES]
+            if "sight" in self.sensors
+            else None,
+            "left": left,
+            "right": right,
+            "odor": exp(-odor_distance / 12) if "smell" in self.sensors else 0.0,
+        }
+
+    def step(self, action):
+        """Advance one tick and return observation, reward, terminated, truncated, info."""
+        if action not in ACTIONS:
+            raise ValueError(f"Unknown action: {action}")
+        if self.success or self.steps >= MAX_STEPS:
+            raise ValueError("Reset before starting another episode.")
+        self.steps += 1
+        reward = -0.01
+        if action in ("left", "right"):
+            self.heading = (self.heading + (-1 if action == "left" else 1) * pi / 12) % (2 * pi)
+        elif action in ("forward", "reverse"):
+            stride = 0.18 if action == "forward" else -0.18
+            x = self.x + cos(self.heading) * stride
+            y = self.y + sin(self.heading) * stride
+            if self._fits(x, y):
+                self.x, self.y = x, y
+            else:
+                self.collisions += 1
+                reward -= 0.2
+        self.success = hypot(self.x - self.target[0] - 0.5, self.y - self.target[1] - 0.5) < 0.5
+        if self.success:
+            reward += 10
+        truncated = self.steps >= MAX_STEPS and not self.success
+        return self.observe(), reward, self.success, truncated, {"collisions": self.collisions}
+
+    def frame(self):
+        return {
+            "layout": self.layout,
+            "floor": [row.replace("S", ".").replace("T", ".") for row in self.floor],
+            "target": self.target,
+            "pose": [self.x, self.y, self.heading],
+            "seed": self.seed,
+            "steps": self.steps,
+            "collisions": self.collisions,
+            "success": self.success,
+            "expired": self.steps >= MAX_STEPS and not self.success,
+            "sensors": sorted(self.sensors),
+            "observation": self.observe(),
+        }
