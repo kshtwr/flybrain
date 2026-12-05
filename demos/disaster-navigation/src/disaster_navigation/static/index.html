@@ -1,9 +1,11 @@
 <!doctype html>
 <html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Disaster navigation</title>
 <link rel="stylesheet" href="/assets/living-signal.css">
+<link rel="icon" href="/assets/neuraffica.svg">
 <style>
   :root { color-scheme: dark; }
   body { margin: 0 auto; max-width: 1240px; padding: 24px; background: #101719; color: #eef4ef; }
@@ -26,6 +28,8 @@
   #message { min-height: 1.5em; color: #81edbb; }
   @media (max-width: 720px) { body { padding: 12px; } main { grid-template-columns: 1fr; } }
 </style>
+</head>
+<body>
 <h1>Disaster navigation</h1>
 <main>
   <section aria-label="Navigation course">
@@ -206,4 +210,5 @@
     el('message').textContent = 'Waiting for the simulator connection…';
   };
 </script>
+</body>
 </html>
