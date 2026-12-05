@@ -8,12 +8,14 @@ from base64 import b64encode
 from importlib.resources import files
 from pathlib import Path
 from threading import Event, Lock
+from time import monotonic
 
 from flybrain_demo_api import status
 from flybrain_demo_api.web import DashboardServer, FrameHub
 
+from .live import LivePreview
 from .policy import EXAMPLE_POLICY, choose_action, evaluate, load_factory, make_policy
-from .sim import FLOORS, MAX_STEPS, SENSORS, NavigationEnv
+from .sim import FINAL_COURSE, FLOORS, MAX_STEPS, SENSORS, NavigationEnv
 
 
 def main():
@@ -29,9 +31,22 @@ def main():
     parser.add_argument("--layout", help="initial course, or the only course to evaluate")
     parser.add_argument("--seeds", type=int, nargs="+", default=[0], help="episode seeds")
     parser.add_argument("--disable-sensor", action="append", choices=SENSORS, default=[])
+    parser.add_argument(
+        "--live-preview", action="store_true", help="display external pose and audio"
+    )
     args = parser.parse_args()
     layouts = dict(FLOORS)
     try:
+        if args.live_preview and (
+            args.evaluate
+            or args.policy
+            or args.floor
+            or args.layout not in (None, FINAL_COURSE)
+            or args.disable_sensor
+        ):
+            raise ValueError(
+                "Live preview uses the Final demo course with external pose and audio."
+            )
         if args.floor:
             layouts["Imported floor"] = args.floor.read_text(encoding="utf-8").splitlines()
         if args.layout is not None and args.layout not in layouts:
@@ -53,7 +68,8 @@ def main():
             )
             return 0
         layout = args.layout or "Hazard detour"
-        env = NavigationEnv(layout, args.seeds[0], floor=layouts[layout])
+        live = LivePreview(args.seeds[0]) if args.live_preview else None
+        env = live.env if live else NavigationEnv(layout, args.seeds[0], floor=layouts[layout])
         env.sensors.difference_update(args.disable_sensor)
         policy = make_policy(factory) if factory else None
     except (OSError, TypeError, ValueError) as exc:
@@ -64,18 +80,35 @@ def main():
     lock = Lock()
     stop = Event()
     episode = 0
+    sensor_overrides = dict.fromkeys(args.disable_sensor, False)
 
-    def publish():
+    def publish(live_frame=None):
         frame = env.frame()
         frame["layouts"] = list(layouts)
         frame["policy"] = reference
         frame["episode"] = episode
+        if live_frame is not None:
+            frame.update(live_frame)
         hub.publish(frame)
 
     def on_command(command):
         nonlocal env, episode, policy
         with lock:
             try:
+                if live is not None:
+                    if command.get("action") != "live_sample":
+                        raise ValueError(
+                            "Live preview only accepts external pose and audio samples."
+                        )
+                    now = monotonic()
+                    live.update(command.get("pose"), command.get("left"), command.get("right"), now)
+                    live_frame = live.snapshot(now)
+                    publish(live_frame)
+                    return {
+                        "ok": True,
+                        "live_status": live_frame["live_status"],
+                        "observation": live_frame["observation"],
+                    }
                 match command.get("action"):
                     case "reset":
                         name = command.get("layout", env.layout)
@@ -85,7 +118,11 @@ def main():
                         if type(seed) is not int:
                             raise ValueError("Seed must be an integer.")
                         replacement = NavigationEnv(name, seed, floor=layouts[name])
-                        replacement.sensors = env.sensors.copy()
+                        for name, enabled in sensor_overrides.items():
+                            if enabled:
+                                replacement.sensors.add(name)
+                            else:
+                                replacement.sensors.discard(name)
                         policy = make_policy(factory) if factory else None
                         env = replacement
                         episode += 1
@@ -98,6 +135,7 @@ def main():
                             env.sensors.add(name)
                         else:
                             env.sensors.discard(name)
+                        sensor_overrides[name] = enabled
                     case "step":
                         if not env.success and env.steps < MAX_STEPS:
                             move = command.get("move")
@@ -113,7 +151,7 @@ def main():
             publish()
             return {"ok": True}
 
-    publish()
+    publish(live.snapshot(monotonic()) if live else None)
     static = files(__package__).joinpath("static")
     page = static.joinpath("index.html").read_bytes()
     page = page.replace(b"__HELP_CALL_WAV__", b64encode(static.joinpath("help.wav").read_bytes()))
@@ -130,7 +168,11 @@ def main():
         if not args.no_open:
             webbrowser.open(server.url)
         while not stop.wait(0.1):
-            pass
+            if live is not None:
+                with lock:
+                    current = live.snapshot(monotonic())
+                    if current["live_status"] != hub.frame["live_status"]:
+                        publish(current)
     finally:
         server.stop()
     return 0

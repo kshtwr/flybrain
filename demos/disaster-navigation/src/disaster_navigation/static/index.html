@@ -21,7 +21,7 @@
   button:hover, button:focus-visible { border-color: #81edbb; }
   canvas { display: block; width: 100%; height: auto; border-radius: 6px; }
   .drive { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-  .drive[hidden] { display: none; }
+  [hidden] { display: none !important; }
   .hint { color: #b9c9c6; font-size: .9rem; }
   .sensors { display: grid; gap: 12px; margin-bottom: 18px; }
   .reading { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; margin: 8px 0; }
@@ -35,14 +35,14 @@
 <main>
   <section aria-label="Navigation course">
     <div class="controls">
-      <label>Course <select id="layout"></select></label>
-      <label>Seed <input id="seed" type="number" value="0" step="1"></label>
-      <button id="reset">Reset course</button>
+      <label data-sim>Course <select id="layout"></select></label>
+      <label data-sim>Seed <input id="seed" type="number" value="0" step="1"></label>
+      <button id="reset" data-sim>Reset course</button>
       <label><input id="reveal" type="checkbox"> Show target</label>
-      <label><input id="hazardOverlay" type="checkbox"> Show hazard plume</label>
+      <label data-sim><input id="hazardOverlay" type="checkbox"> Show hazard plume</label>
     </div>
     <canvas id="map" aria-label="Floor plan with robot position and sight rays"></canvas>
-    <div class="drive" aria-label="Drive controls">
+    <div class="drive" aria-label="Drive controls" data-sim>
       <button data-move="left">Turn left</button>
       <button data-move="forward">Forward</button>
       <button data-move="reverse">Reverse</button>
@@ -53,12 +53,12 @@
       <button id="stepPolicy">Step policy</button>
       <span id="policyName" class="hint"></span>
     </div>
-    <p class="hint">Use the arrow keys or drive buttons. Follow the call for help and target odor while avoiding hazard odor.</p>
+    <p class="hint" data-sim>Use the arrow keys or drive buttons. Follow the call for help and target odor while avoiding hazard odor.</p>
     <p id="message" role="status">Connecting to the simulator…</p>
   </section>
   <aside>
     <h2>Sensors</h2>
-    <div class="sensors">
+    <div class="sensors" data-sim>
       <label><input data-sensor="sight" type="checkbox" checked> Sight rays</label>
       <label><input data-sensor="hearing" type="checkbox" checked> Hearing</label>
       <label><input data-sensor="smell" type="checkbox" checked> Target smell</label>
@@ -67,10 +67,10 @@
     </div>
     <div class="reading">Left ear <output id="leftValue"></output><meter id="left" max="1"></meter></div>
     <div class="reading">Right ear <output id="rightValue"></output><meter id="right" max="1"></meter></div>
-    <div class="reading">Target odor <output id="odorValue"></output><meter id="odor" max="1"></meter></div>
-    <div class="reading">Hazard odor <output id="hazard_odorValue"></output><meter id="hazard_odor" max="1"></meter></div>
+    <div class="reading" data-sim>Target odor <output id="odorValue"></output><meter id="odor" max="1"></meter></div>
+    <div class="reading" data-sim>Hazard odor <output id="hazard_odorValue"></output><meter id="hazard_odor" max="1"></meter></div>
     <p id="score" class="hint"></p>
-    <p id="exposure" class="hint"></p>
+    <p id="exposure" class="hint" data-sim></p>
     <p class="hint">Dark blocks are walls. Orange blocks are rubble.</p>
   </aside>
 </main>
@@ -122,8 +122,17 @@
       ctx.arc(target[0] + .5, target[1] + .5, .3, 0, 2 * Math.PI);
       ctx.fill();
     }
+    if (frame.path?.length > 1) {
+      ctx.strokeStyle = '#ffce70';
+      ctx.lineWidth = .06;
+      ctx.beginPath();
+      ctx.moveTo(...frame.path[0]);
+      frame.path.slice(1).forEach(point => ctx.lineTo(...point));
+      ctx.stroke();
+    }
+    if (!pose) return;
     const [x, y, heading] = pose;
-    observation.ranges?.forEach((distance, index) => {
+    observation?.ranges?.forEach((distance, index) => {
       const angle = heading + (index - 2) * Math.PI / 6;
       ctx.strokeStyle = '#81edbb88';
       ctx.lineWidth = .035;
@@ -134,7 +143,7 @@
     });
     ctx.translate(x, y);
     ctx.rotate(heading);
-    ctx.fillStyle = '#81edbb';
+    ctx.fillStyle = frame.live_status === 'wall_overlap' ? '#ff727f' : '#81edbb';
     ctx.beginPath();
     ctx.moveTo(.36, 0);
     ctx.lineTo(-.25, -.22);
@@ -150,17 +159,34 @@
       el('seed').value = next.seed;
     }
     frame = next;
+    document.querySelectorAll('[data-sim]').forEach(element => {
+      element.hidden = Boolean(next.live_status);
+    });
     el('policyControls').hidden = !next.policy;
     el('policyName').textContent = next.policy;
     if (next.success || next.expired) setPolicyRunning(false);
     draw();
     for (const name of ['left', 'right', 'odor', 'hazard_odor']) {
-      el(name).value = next.observation[name];
-      el(name + 'Value').value = next.observation[name].toFixed(2);
+      const reading = next.observation?.[name];
+      el(name).value = reading ?? 0;
+      el(name + 'Value').value = reading === undefined ? '—' : reading.toFixed(2);
     }
     document.querySelectorAll('[data-sensor]').forEach(input => {
       input.checked = next.sensors.includes(input.dataset.sensor);
     });
+    if (next.live_status) {
+      const statuses = {
+        waiting: 'Waiting for measured pose and audio.',
+        stale: 'Tracking feed is stale. Readings are unavailable.',
+        wall_overlap: 'Measured robot footprint overlaps the virtual wall.',
+        ready: 'Receiving measured pose and audio.',
+      };
+      el('message').textContent = statuses[next.live_status];
+      el('score').textContent = next.pose ? 'Map pose ' + next.pose.slice(0, 2)
+        .map(value => value.toFixed(2)).join(', ') + ' · ' +
+        Math.round(next.pose[2] * 180 / Math.PI) + '°' : 'Live preview';
+      return;
+    }
     el('score').textContent = next.seconds.toFixed(1) + ' s · ' + next.collisions + ' collisions';
     el('exposure').textContent = 'Hazard exposure ' + next.hazard_exposure.toFixed(2);
     el('message').textContent = next.success ? 'Target located.' :
@@ -259,7 +285,7 @@
     };
   });
   async function tick(action = policyRunning ? 'policy' : move) {
-    if (!frame || busy || frame.success || frame.expired || document.hidden) return;
+    if (!frame || frame.live_status || busy || frame.success || frame.expired || document.hidden) return;
     if (frame.policy && action === 'wait') return;
     busy = true;
     try {

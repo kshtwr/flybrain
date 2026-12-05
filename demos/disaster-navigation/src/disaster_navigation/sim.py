@@ -15,9 +15,22 @@ HAZARD_REACH = 7
 TICK_SECONDS = 0.1
 CALL_PERIOD_STEPS = 24
 CALL_ACTIVE_STEPS = 4
+FINAL_COURSE = "Final demo"
 
 # Walls (#), rubble (x), spawn (S), targets (T), and hazard sources (H).
 FLOORS = {
+    FINAL_COURSE: (
+        "##################",
+        "#.......#.......T#",
+        "#.......#........#",
+        "#.S.....#.......T#",
+        "#.......#........#",
+        "#.......#.......T#",
+        "#.......#........#",
+        "#................#",
+        "#................#",
+        "##################",
+    ),
     "Hazard detour": (
         "########################",
         "#......................#",
@@ -96,6 +109,8 @@ class NavigationEnv:
         self.base_floor = self.floor
         self.free_cells = self._cells(".")
         self.sensors = set(SENSORS)
+        if self.layout == FINAL_COURSE:
+            self.sensors.difference_update(("smell", "hazard_smell"))
         self.reset(seed)
 
     def _cells(self, marker):
@@ -110,7 +125,9 @@ class NavigationEnv:
         self.floor = self.base_floor
         self.odor_distances = self._distances(self.target)
         # Keep designed hazard routes fixed for repeatable avoidance comparisons.
-        rubble_count = 0 if self.hazards else min(4, len(self.free_cells))
+        rubble_count = (
+            0 if self.hazards or self.layout == FINAL_COURSE else min(4, len(self.free_cells))
+        )
         for x, y in rng.sample(self.free_cells, rubble_count):
             previous = self.floor
             row = self.floor[y]
@@ -128,7 +145,7 @@ class NavigationEnv:
                     self.hazard_field[cell] = max(self.hazard_field.get(cell, 0), concentration)
         self.exposure = 0.0
         self.x, self.y = (coordinate + 0.5 for coordinate in self.start)
-        self.heading = 0.0
+        self.heading = rng.choice((pi, pi / 6, -pi / 6, 0)) if self.layout == FINAL_COURSE else 0.0
         self.steps = self.collisions = 0
         self.success = False
         return self.observe()
@@ -150,7 +167,8 @@ class NavigationEnv:
     def _hazard_level(self):
         return self.hazard_field.get((floor(self.x), floor(self.y)), 0.0)
 
-    def _fits(self, x, y):
+    def pose_clear(self, x, y):
+        """Check the circular footprint in map units at a measured position."""
         for row in range(floor(y - RADIUS), floor(y + RADIUS) + 1):
             for col in range(floor(x - RADIUS), floor(x + RADIUS) + 1):
                 if self._solid(col, row):
@@ -160,14 +178,16 @@ class NavigationEnv:
                         return False
         return True
 
-    def _ray(self, angle):
-        for i in range(1, 61):
+    def _ray(self, x, y, angle):
+        for i in range(1, RANGE * 10 + 1):
             distance = i / 10
-            if self._solid(
-                floor(self.x + cos(angle) * distance), floor(self.y + sin(angle) * distance)
-            ):
+            if self._solid(floor(x + cos(angle) * distance), floor(y + sin(angle) * distance)):
                 return distance
         return RANGE
+
+    def ranges_at(self, x, y, heading):
+        """Cast the training sensor rays from any map pose, with heading in radians."""
+        return [self._ray(x, y, heading + angle * pi / 180) for angle in RAY_ANGLES]
 
     def observe(self):
         tx, ty = (coordinate + 0.5 for coordinate in self.target)
@@ -175,19 +195,21 @@ class NavigationEnv:
         distance = hypot(dx, dy)
         left = right = 0.0
         if "hearing" in self.sensors and self.steps % CALL_PERIOD_STEPS < CALL_ACTIVE_STEPS:
-            # Count distinct occupied cells between the listener and the emitter.
-            samples = max(1, int(distance * 10))
-            crossed = {
-                (int(self.x + dx * i / samples), int(self.y + dy * i / samples))
-                for i in range(1, samples)
-            }
-            attenuation = 0.72 ** sum(self._solid(*cell) for cell in crossed)
+            attenuation = 1.0
+            # In the final demo, the real speaker is on an open floor.
+            if self.layout != FINAL_COURSE:
+                samples = max(1, int(distance * 10))
+                crossed = {
+                    (int(self.x + dx * i / samples), int(self.y + dy * i / samples))
+                    for i in range(1, samples)
+                }
+                attenuation = 0.72 ** sum(self._solid(*cell) for cell in crossed)
             level = attenuation / (1 + distance * 0.16)
             pan = (dy * cos(self.heading) - dx * sin(self.heading)) / max(distance, 0.01)
             left, right = level * (1 - pan) / 2, level * (1 + pan) / 2
         odor_distance = self.odor_distances.get((int(self.x), int(self.y)), float("inf"))
         return {
-            "ranges": [self._ray(self.heading + angle * pi / 180) for angle in RAY_ANGLES]
+            "ranges": self.ranges_at(self.x, self.y, self.heading)
             if "sight" in self.sensors
             else None,
             "left": left,
@@ -210,7 +232,7 @@ class NavigationEnv:
             stride = 0.18 if action == "forward" else -0.18
             x = self.x + cos(self.heading) * stride
             y = self.y + sin(self.heading) * stride
-            if self._fits(x, y):
+            if self.pose_clear(x, y):
                 self.x, self.y = x, y
             else:
                 self.collisions += 1

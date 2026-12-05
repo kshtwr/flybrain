@@ -10,6 +10,13 @@ SPEC = DemoSpec(
     moves_robot=False,
     options=(
         Option(
+            "live_preview",
+            "bool",
+            False,
+            label="Live demo preview",
+            help="Show external pose and audio on the Final demo course. Leave policy blank.",
+        ),
+        Option(
             "policy",
             "str",
             "",

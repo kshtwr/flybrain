@@ -75,6 +75,25 @@ def test_flydeck_launches_and_stops_dashboard(tmp_path):
         assert post(server.url + "api/stop")["ok"]
         run = wait_for_run(server.url, lambda run: not run["active"])
         assert run["state"] == "stopped", run
+
+        result = post(
+            server.url + "api/start",
+            demo="disaster-navigation",
+            simulator=True,
+            options={"live_preview": True, "policy": ""},
+        )
+        assert result["ok"], result
+        run = wait_for_run(server.url, lambda run: run["ready"] or not run["active"])
+        assert run["ready"], run
+        url = run["url"]
+        assert json.loads(get(url + "api/state"))["live_status"] == "waiting"
+        sample = post(
+            url + "api/command", action="live_sample", pose=[7.5, 3.5, 0], left=0.2, right=0.7
+        )
+        assert sample["live_status"] == "ready"
+        assert sample["observation"]["ranges"][2] == 0.5
+        assert not post(url + "api/command", action="step", move="forward")["ok"]
+        assert post(server.url + "api/stop")["ok"]
     finally:
         hub.shutdown(timeout=5)
         server.stop()

@@ -25,6 +25,73 @@ Hazard courses keep the rubble layout fixed so you can repeat those comparisons.
 
 ## Courses and sensor models
 
+### Final demo
+
+**Final demo** has one virtual wall between the start and a caller. The only
+route around the wall is along the bottom of the map. The geometry is fixed
+and seeds vary the starting heading and caller location. Seed 0 starts at
+`(2.5, 3.5)` facing right, with the speaker at `(16.5, 3.5)`. Both smell
+channels default to zero. The virtual wall affects the sight rays and collision
+checks, while audio travels through it to match an open physical floor.
+
+Select **Final demo** in the simulated dashboard for manual or policy playback.
+For repeatable training-team evaluation, run:
+
+```powershell
+uv run disaster-navigation --evaluate --layout "Final demo" --policy team_policy:make_policy --seeds 0 1 2 3
+```
+
+Repeat with `--disable-sensor hearing` to measure what the call contributes.
+Use `NavigationEnv("Final demo")` for headless training with the same inputs.
+The bundled example checks the interface and can time out at the wall. It
+does not implement a detour strategy.
+
+### Live pose and audio preview
+
+In Flydeck, select **Disaster navigation**, check **Try in simulator** and
+**Live demo preview**, leave **Policy factory** blank, and start. The preview
+draws the measured path and virtual ranges and displays the measured audio
+levels. It has no motor output. The camera calibration, microphone processing,
+and physical action loop are separate parts of the final integration.
+
+For a fixed URL while developing the adapter, start the same dashboard with:
+
+```powershell
+uv run disaster-navigation --live-preview --http-port 8768
+```
+
+The tracking and audio bridge sends **combined** samples to the dashboard's
+local `POST /api/command` endpoint. Calibrate physical positions into map
+units first. The origin is at the upper left, x increases to the right, and
+y increases downward. Heading is in clockwise degrees from right. Use the
+robot body's heading and local left/right audio levels normalized to 0–1.
+Send both audio levels as zero between calls. At seed 0, align the real speaker
+with map position `(16.5, 3.5)`.
+
+```json
+{"action":"live_sample","pose":[7.5,3.5,0],"left":0.2,"right":0.7}
+```
+
+Try a sample without the camera or mic:
+
+```powershell
+$sample = '{"action":"live_sample","pose":[7.5,3.5,0],"left":0.2,"right":0.7}'
+1..20 | ForEach-Object {
+    Invoke-RestMethod http://127.0.0.1:8768/api/command -Method Post -ContentType 'application/json' -Body $sample
+    Start-Sleep -Milliseconds 100
+}
+```
+
+The response includes `live_status` and the same observation fields used for
+training. The straight-ahead ray in the sample above is 0.5 cells. When the feed
+has been silent for 0.5 seconds or the measured footprint overlaps a virtual
+wall, the dashboard publishes a null observation. The last pose stays visible
+for diagnosis. Use `GET /api/state` or `/api/stream` to see tracking status. This
+preview checks the current simulated footprint; the physical action runner
+still needs its own motion clearance and stopping checks.
+
+### Other courses
+
 Clinic and Underground station are original courses. Nav2 training arena adapts the
 [ROS Navigation2 TurtleBot3 occupancy map](https://github.com/ros-navigation/navigation2/blob/humble/nav2_bringup/maps/turtlebot3_world.pgm).
 The map was cropped to known free space, downsampled, thresholded, and given a
