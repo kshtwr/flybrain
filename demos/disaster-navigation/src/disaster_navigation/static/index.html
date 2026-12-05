@@ -53,6 +53,11 @@
       <button id="stepPolicy">Step policy</button>
       <span id="policyName" class="hint"></span>
     </div>
+    <div id="missionControls" class="drive" hidden>
+      <button id="help">Trigger Help</button>
+      <button id="halt">Stop robot</button>
+      <button id="resetMission">Re-arm at start mark</button>
+    </div>
     <p class="hint" data-sim>Use the arrow keys or drive buttons. Follow the call for help and target odor while avoiding hazard odor.</p>
     <p id="message" role="status">Connecting to the simulator…</p>
   </section>
@@ -70,6 +75,7 @@
     <div class="reading" data-sim>Target odor <output id="odorValue"></output><meter id="odor" max="1"></meter></div>
     <div class="reading" data-sim>Hazard odor <output id="hazard_odorValue"></output><meter id="hazard_odor" max="1"></meter></div>
     <p id="score" class="hint"></p>
+    <p id="cameraReading" class="hint" hidden></p>
     <p id="exposure" class="hint" data-sim></p>
     <p class="hint">Dark blocks are walls. Orange blocks are rubble.</p>
   </aside>
@@ -116,10 +122,11 @@
         ctx.fillRect(x, y, 1, 1);
       }
     }
-    if (el('reveal').checked || frame.success) {
+    if (target && (el('reveal').checked || frame.success)) {
       ctx.fillStyle = '#ffce70';
       ctx.beginPath();
-      ctx.arc(target[0] + .5, target[1] + .5, .3, 0, 2 * Math.PI);
+      const offset = frame.mission_state ? 0 : .5;
+      ctx.arc(target[0] + offset, target[1] + offset, .3, 0, 2 * Math.PI);
       ctx.fill();
     }
     if (frame.path?.length > 1) {
@@ -154,14 +161,19 @@
 
   function render(next) {
     if (!frame || next.layout !== frame.layout || next.seed !== frame.seed) {
-      el('layout').replaceChildren(...next.layouts.map(name => new Option(name, name)));
+      el('layout').replaceChildren(...(next.layouts ?? [next.layout]).map(name => new Option(name, name)));
       el('layout').value = next.layout;
       el('seed').value = next.seed;
     }
     frame = next;
     document.querySelectorAll('[data-sim]').forEach(element => {
-      element.hidden = Boolean(next.live_status);
+      element.hidden = Boolean(next.live_status || next.mission_state);
     });
+    el('missionControls').hidden = !next.mission_state;
+    el('cameraReading').hidden = next.observation?.target_visible === undefined;
+    const bearing = next.observation?.target_bearing_deg;
+    el('cameraReading').textContent = bearing == null ? 'Target outside camera view' :
+      'Target bearing ' + bearing.toFixed(1) + '° (positive right)';
     el('policyControls').hidden = !next.policy;
     el('policyName').textContent = next.policy;
     if (next.success || next.expired) setPolicyRunning(false);
@@ -174,6 +186,15 @@
     document.querySelectorAll('[data-sensor]').forEach(input => {
       input.checked = next.sensors.includes(input.dataset.sensor);
     });
+    if (next.mission_state) {
+      el('help').disabled = next.mission_state !== 'armed';
+      el('resetMission').disabled = ['running','acquiring'].includes(next.mission_state);
+      el('message').textContent = next.mission_detail;
+      el('score').textContent = 'Estimated pose ' + next.pose.slice(0, 2)
+        .map(value => value.toFixed(2)).join(', ') + ' · ' + next.blocked + ' blocked moves';
+      el('cameraReading').textContent += ' · Odor ' + next.observation.odor.toFixed(2);
+      return;
+    }
     if (next.live_status) {
       const statuses = {
         waiting: 'Waiting for measured pose and audio.',
@@ -250,6 +271,9 @@
     el('runPolicy').setAttribute('aria-pressed', running);
   }
   el('runPolicy').onclick = () => setPolicyRunning(!policyRunning);
+  el('help').onclick = () => command({action:'help'});
+  el('halt').onclick = () => command({action:'halt'});
+  el('resetMission').onclick = () => command({action:'reset_mission'});
   el('stepPolicy').onclick = () => {
     setPolicyRunning(false);
     tick('policy');
@@ -285,7 +309,8 @@
     };
   });
   async function tick(action = policyRunning ? 'policy' : move) {
-    if (!frame || frame.live_status || busy || frame.success || frame.expired || document.hidden) return;
+    if (!frame || frame.live_status || frame.mission_state || busy ||
+        frame.success || frame.expired || document.hidden) return;
     if (frame.policy && action === 'wait') return;
     busy = true;
     try {

@@ -128,11 +128,19 @@ name = "disaster-navigation"
 version = "0.1.0"
 source = { editable = "demos/disaster-navigation" }
 dependencies = [
+    { name = "fly-pursuit" },
     { name = "flybrain-demo-api" },
+    { name = "flybrain-edge" },
+    { name = "flybrain-models" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "flybrain-demo-api", editable = "packages/flybrain-demo-api" }]
+requires-dist = [
+    { name = "fly-pursuit", editable = "demos/fly-pursuit" },
+    { name = "flybrain-demo-api", editable = "packages/flybrain-demo-api" },
+    { name = "flybrain-edge", editable = "packages/flybrain-edge" },
+    { name = "flybrain-models", editable = "packages/flybrain-models" },
+]
 
 [[package]]
 name = "dog-follow"

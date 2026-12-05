@@ -25,6 +25,75 @@ Hazard courses keep the rubble layout fixed so you can repeat those comparisons.
 
 ## Courses and sensor models
 
+### Camera rescue on the Bittle
+
+**Camera rescue** uses tape marks for a fixed start and a fixed target exactly
+one meter ahead. One cell represents 0.20 m. On the default floor, put the
+robot at `(2.5, 2.5)` facing right and the object at `(7.5, 2.5)`. Leave room
+below the imaginary wall for the detour. No overhead camera is required:
+the laptop estimates position from acknowledged, measured-length walk bursts
+and Bittle IMU yaw. This estimate can drift, so verify it against floor marks
+after a forward, turn, forward sequence before using the full route.
+
+1. Start with **Disaster navigation** in simulator mode and select **Camera
+   rescue**. The target is visible in the synthetic 60° camera field even
+   through the virtual wall. Nonzero seeds add deterministic camera dropouts.
+   The policy sees only camera visibility and bearing, local simulated odor,
+   and the existing five range rays. Audio is a start event on hardware.
+2. For the robot, have the hardware team build the updated
+   [Fly Pursuit firmware](../../firmware/bittle/fly_pursuit/README.md#camera-rescue)
+   for the actual board, with voice enabled. In Flydeck choose the robot and
+   **Camera rescue (robot)**. Leave **Laptop policy** empty to use the onboard
+   rescue policy. A Python `module:factory` can be supplied for comparison.
+3. Measure a short straight walk burst on the demo floor, including the
+   distance it covers while settling after stop. Enter **Walk command duration**
+   and the measured **Stride**. The training environment uses 3.6 cm per
+   action, so aim for a burst close to that. Enter a **Clearance radius**
+   measured from the robot center to cover the body, paws, overshoot, and
+   tracking error. Test the
+   yaw sign on your firmware and center the camera while driving.
+4. Teach the spoken Help phrase in **custom voice slot 6** before arming the
+   rescue firmware. Use **Trigger Help** for the first run, then test the
+   voice trigger. The robot waits for a fresh target detection and heading, anchors
+   the odor source one meter along the observed bearing, then runs. An explicit
+   no-target frame keeps odor available. Missing camera or IMU messages halt
+   motion. After a stop, physically return the robot to the start mark before
+   pressing **Re-arm at start mark**.
+
+The default camera adapter reuses Fly Pursuit's Bluetooth/USB `@FP` result
+reader. A result such as `@FP 300 -30 5 69 76 80;` contains the centered
+bounding box and score. `@FP 301 -;` means no target. The adapter uses the
+camera bearing with positive angles to the robot's right. Pose and detections
+use the same Bittle connection. The stock camera
+stream, which can skip unchanged detections, is unsuitable for the heartbeat
+check. If the hardware team has a different detector or transport, select
+**Receive camera detections from local bridge** and post to the robot
+dashboard's local `/api/command` endpoint:
+
+```json
+{"action":"target_detection","bearing_deg":-12.5}
+```
+
+Send `bearing_deg: null` for every frame without the selected target. Use
+the actual dashboard URL, `Content-Type: application/json`, and fresh frames.
+A bridge can also submit `{"action":"help"}`. If using an existing firmware
+build with a custom serial text reply for Help, enter that exact line in
+**Voice Help serial token**. The onboard build supplies `@FR help;` directly.
+
+Compare the shared reference policies with:
+
+```powershell
+uv run disaster-navigation --evaluate --layout "Camera rescue" --policy disaster_navigation.rescue_policy:connectome --seeds 0 1 2
+uv run disaster-navigation --evaluate --layout "Camera rescue" --policy disaster_navigation.rescue_policy:proportional --seeds 0 1 2
+```
+
+Both references use the same wall-detour logic. The first uses the exported
+fly circuit for camera steering and the second uses a proportional turn.
+The laptop still owns virtual sensing, estimated pose, and the movement
+clearance check when inference runs on the Bittle. This is a reference
+controller for the course; the training team can test their own Python policy
+and port its decision step before using it on the board.
+
 ### Final demo
 
 **Final demo** has one virtual wall between the start and a caller. The only

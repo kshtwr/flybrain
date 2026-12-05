@@ -30,6 +30,10 @@
 #include <Wire.h>
 #include "esp32-hal-i2c.h"
 #include "flyPursuitCore.h"
+#include "flyRescue.h"
+
+static FlyRescueState flyRescuePolicy;
+static bool flyRescueVoiceArmed = false;
 
 /* ---- I2C and the camera's SSCMA transport (from Seeed_Arduino_SSCMA, read 2026-11-18) ---- */
 #define FP_ADDR 0x62              // MEASURED: the camera's SSCMA side answers here
@@ -436,6 +440,7 @@ void flyPursuitSetup() {  // initModule(): XP~, and at boot when saved as active
 }
 
 void flyPursuitStop() {  // stopModule(): Xp~, X~, or another module enabled
+  flyRescueVoiceArmed = false;
   fpControlQ = false;
   fpWantOn = false;
   if (fpTask) xTaskNotifyGive(fpTask);
@@ -454,8 +459,32 @@ static bool fpControlStart() {
 
 /* "P..." of an "XP..." command, or "p..." of an "Xp..." command; reaction.h calls it after the
  * firmware has switched the module on or off. */
+bool flyRescueVoiceTrigger(unsigned char index) {
+  if (!flyRescueVoiceArmed) return false;
+  if (index == 16) fpSay("@FR help;");  // custom phrase slot six
+  return true;  // keep ordinary voice gaits from competing with the rescue runner
+}
+
 void flyPursuitOptions(const char *cmd, bool on) {
   fpAutoDone = true;  // a host is in charge: no follow after power-on in this power-on
+  if (cmd[0] == 'P' && cmd[1] == 'N') {
+    if (!on || fpControlQ) {
+      fpSay("@FR unavailable;");
+    } else if (cmd[2] == 'r' && (cmd[3] == '\0' || cmd[3] == '~')) {
+      flyRescueReset(flyRescuePolicy);
+      flyRescueVoiceArmed = true;
+      fpSay("@FR reset;");
+    } else {
+      int seq;
+      char action;
+      if (flyRescueInput(flyRescuePolicy, cmd + 2, seq, action)) {
+        fpSay("@FR %x %c;", seq, action);
+      } else {
+        fpSay("@FR invalid;");
+      }
+    }
+    return;
+  }
   char opts[16];      // a copy: loadBySkillName() overwrites newCmd, which cmd points into
   uint8_t n = 0;
   for (const char *o = cmd + 1; *o && *o != '~' && n + 1 < sizeof(opts); o++) opts[n++] = *o;

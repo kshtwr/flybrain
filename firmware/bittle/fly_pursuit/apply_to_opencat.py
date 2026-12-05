@@ -36,7 +36,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ESCAPE = HERE.parent / "fly_escape" / "apply_to_opencat.py"
-FILES = ("flyPursuit.h", "flyPursuitCore.h", "fly_pursuit_all.h")
+FILES = ("flyPursuit.h", "flyPursuitCore.h", "fly_pursuit_all.h", "flyRescue.h")
 MARK = "EXTENSION_FLY_PURSUIT"
 LOWER = "case EXTENSION_FLY_PURSUIT + ('a' - 'A')"  # the Xp... case label
 
@@ -60,6 +60,7 @@ def apply_pursuit(sketch: Path) -> bool:
     src = sketch / "src"
     for f in FILES:
         shutil.copy(HERE / "src" / f, src / f)
+    _rescue_voice(src)
     oc = (src / "OpenCat.h").read_text()
     if MARK in oc:
         _lowercase_case(src)  # a folder patched before the Xp... options existed
@@ -152,6 +153,27 @@ def apply_pursuit(sketch: Path) -> bool:
     (src / "reaction.h").write_text(rh)
     _lowercase_case(src)
     return True
+
+
+def _rescue_voice(src: Path) -> None:
+    path = src / "voice.h"
+    text = path.read_text(encoding="utf-8")
+    if "flyRescueVoiceTrigger" in text:
+        return
+    text = _sub1(
+        r"(void read_voice\(\) \{\s*if \(SERIAL_VOICE.available\(\)\) \{\s*"
+        r"String raw = SERIAL_VOICE.readStringUntil\('\\n'\);\n)",
+        lambda match: (
+            match[1]
+            + "#ifdef FLY_PURSUIT\n"
+            + "    extern bool flyRescueVoiceTrigger(unsigned char index);\n"
+            + "    if (raw.length() > 2 && flyRescueVoiceTrigger((byte)raw[2])) return;\n"
+            + "#endif\n"
+        ),
+        text,
+        "voice.h: voice command reader",
+    )
+    path.write_text(text, encoding="utf-8")
 
 
 def _lowercase_case(src: Path) -> None:

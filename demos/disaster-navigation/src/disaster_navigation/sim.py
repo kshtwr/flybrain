@@ -2,7 +2,7 @@
 
 from collections import deque
 from importlib.resources import files
-from math import cos, exp, floor, hypot, pi, sin
+from math import atan2, cos, degrees, exp, floor, hypot, pi, sin
 from random import Random
 
 ACTIONS = ("wait", "forward", "reverse", "left", "right")
@@ -16,9 +16,24 @@ TICK_SECONDS = 0.1
 CALL_PERIOD_STEPS = 24
 CALL_ACTIVE_STEPS = 4
 FINAL_COURSE = "Final demo"
+CAMERA_COURSE = "Camera rescue"
+RESCUE_METERS_PER_CELL = 0.2
+CAMERA_HALF_FOV = 30
 
 # Walls (#), rubble (x), spawn (S), targets (T), and hazard sources (H).
 FLOORS = {
+    CAMERA_COURSE: (
+        "############",
+        "#....#.....#",
+        "#.S..#.T...#",
+        "#....#.....#",
+        "#....#.....#",
+        "#....#.....#",
+        "#..........#",
+        "#..........#",
+        "#..........#",
+        "############",
+    ),
     FINAL_COURSE: (
         "##################",
         "#.......#.......T#",
@@ -111,6 +126,8 @@ class NavigationEnv:
         self.sensors = set(SENSORS)
         if self.layout == FINAL_COURSE:
             self.sensors.difference_update(("smell", "hazard_smell"))
+        if self.layout == CAMERA_COURSE:
+            self.sensors.difference_update(("hearing", "hazard_smell"))
         self.reset(seed)
 
     def _cells(self, marker):
@@ -126,7 +143,9 @@ class NavigationEnv:
         self.odor_distances = self._distances(self.target)
         # Keep designed hazard routes fixed for repeatable avoidance comparisons.
         rubble_count = (
-            0 if self.hazards or self.layout == FINAL_COURSE else min(4, len(self.free_cells))
+            0
+            if self.hazards or self.layout in (FINAL_COURSE, CAMERA_COURSE)
+            else min(4, len(self.free_cells))
         )
         for x, y in rng.sample(self.free_cells, rubble_count):
             previous = self.floor
@@ -167,14 +186,14 @@ class NavigationEnv:
     def _hazard_level(self):
         return self.hazard_field.get((floor(self.x), floor(self.y)), 0.0)
 
-    def pose_clear(self, x, y):
+    def pose_clear(self, x, y, radius=RADIUS):
         """Check the circular footprint in map units at a measured position."""
-        for row in range(floor(y - RADIUS), floor(y + RADIUS) + 1):
-            for col in range(floor(x - RADIUS), floor(x + RADIUS) + 1):
+        for row in range(floor(y - radius), floor(y + radius) + 1):
+            for col in range(floor(x - radius), floor(x + radius) + 1):
                 if self._solid(col, row):
                     dx = max(col - x, x - col - 1, 0)
                     dy = max(row - y, y - row - 1, 0)
-                    if hypot(dx, dy) < RADIUS:
+                    if hypot(dx, dy) < radius:
                         return False
         return True
 
@@ -188,6 +207,16 @@ class NavigationEnv:
     def ranges_at(self, x, y, heading):
         """Cast the training sensor rays from any map pose, with heading in radians."""
         return [self._ray(x, y, heading + angle * pi / 180) for angle in RAY_ANGLES]
+
+    def odor_at(self, distances, x, y):
+        return exp(-distances.get((floor(x), floor(y)), float("inf")) / 12)
+
+    def anchor_odor(self, x, y):
+        cell = (floor(x), floor(y))
+        distances = self._distances(cell) if not self._solid(*cell) else {}
+        if self.start not in distances:
+            raise ValueError("The target must be on reachable floor.")
+        return distances
 
     def observe(self):
         tx, ty = (coordinate + 0.5 for coordinate in self.target)
@@ -207,16 +236,24 @@ class NavigationEnv:
             level = attenuation / (1 + distance * 0.16)
             pan = (dy * cos(self.heading) - dx * sin(self.heading)) / max(distance, 0.01)
             left, right = level * (1 - pan) / 2, level * (1 + pan) / 2
-        odor_distance = self.odor_distances.get((int(self.x), int(self.y)), float("inf"))
-        return {
+        observation = {
             "ranges": self.ranges_at(self.x, self.y, self.heading)
             if "sight" in self.sensors
             else None,
             "left": left,
             "right": right,
-            "odor": exp(-odor_distance / 12) if "smell" in self.sensors else 0.0,
+            "odor": self.odor_at(self.odor_distances, self.x, self.y)
+            if "smell" in self.sensors
+            else 0.0,
             "hazard_odor": self._hazard_level() if "hazard_smell" in self.sensors else 0.0,
         }
+        if self.layout == CAMERA_COURSE:
+            bearing = (degrees(atan2(dy, dx) - self.heading) + 180) % 360 - 180
+            dropout = self.seed != 0 and (self.steps + self.seed * 7) % 53 >= 45
+            visible = abs(bearing) <= CAMERA_HALF_FOV and not dropout
+            observation["target_visible"] = visible
+            observation["target_bearing_deg"] = bearing if visible else None
+        return observation
 
     def step(self, action):
         """Advance one tick and return observation, reward, terminated, truncated, info."""

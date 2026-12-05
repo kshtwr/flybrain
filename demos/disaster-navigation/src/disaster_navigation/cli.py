@@ -18,9 +18,20 @@ from .policy import EXAMPLE_POLICY, choose_action, evaluate, load_factory, make_
 from .sim import FINAL_COURSE, FLOORS, MAX_STEPS, SENSORS, NavigationEnv
 
 
+def dashboard_page():
+    static = files(__package__).joinpath("static")
+    page = static.joinpath("index.html").read_bytes()
+    return page.replace(b"__HELP_CALL_WAV__", b64encode(static.joinpath("help.wav").read_bytes()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mock", action="store_true", help="run the simulator")
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--mock", action="store_true", help="run the simulator")
+    transport.add_argument(
+        "--ble", nargs="?", const="", help="connect to the Bittle over Bluetooth"
+    )
+    transport.add_argument("--port", help="connect to the Bittle over USB")
     parser.add_argument("--http-port", type=int, default=0)
     parser.add_argument("--no-open", action="store_true")
     parser.add_argument("--floor", type=Path, help="load a custom text occupancy grid")
@@ -34,7 +45,29 @@ def main():
     parser.add_argument(
         "--live-preview", action="store_true", help="display external pose and audio"
     )
+    parser.add_argument("--i-have-space", action="store_true")
+    parser.add_argument("--stride-m", type=float, default=0)
+    parser.add_argument("--clearance-m", type=float, default=0)
+    parser.add_argument("--walk-seconds", type=float, default=0)
+    parser.add_argument("--camera-fov", type=float, default=60)
+    parser.add_argument("--yaw-sign", type=int, choices=(-1, 1), default=-1)
+    parser.add_argument("--help-token", default="")
+    parser.add_argument("--external-camera", action="store_true")
     args = parser.parse_args()
+    if args.ble is not None or args.port:
+        if args.evaluate or args.live_preview or args.floor or args.layout or args.disable_sensor:
+            parser.error("The real robot uses the fixed Camera rescue course.")
+        if not args.i_have_space or not 0 < args.walk_seconds <= 0.5:
+            parser.error(
+                "Robot mode requires --i-have-space and a calibrated --walk-seconds up to 0.5."
+            )
+        try:
+            from .robot_run import run_robot
+
+            return run_robot(args, dashboard_page())
+        except (OSError, TypeError, ValueError) as exc:
+            status.failed(str(exc))
+            parser.error(str(exc))
     layouts = dict(FLOORS)
     try:
         if args.live_preview and (
@@ -152,11 +185,10 @@ def main():
             return {"ok": True}
 
     publish(live.snapshot(monotonic()) if live else None)
-    static = files(__package__).joinpath("static")
-    page = static.joinpath("index.html").read_bytes()
-    page = page.replace(b"__HELP_CALL_WAV__", b64encode(static.joinpath("help.wav").read_bytes()))
     try:
-        server = DashboardServer(hub, on_command, port=args.http_port, page=page).start()
+        server = DashboardServer(
+            hub, on_command, port=args.http_port, page=dashboard_page()
+        ).start()
     except OSError as exc:
         status.failed(f"Could not start the dashboard: {exc}")
         return 5
