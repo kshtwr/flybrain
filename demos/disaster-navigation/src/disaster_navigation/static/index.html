@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disaster navigation</title>
+<link rel="stylesheet" href="/assets/living-signal.css">
+<link rel="icon" href="/assets/neuraffica.svg">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0 auto; max-width: 1240px; padding: 24px; background: #101719; color: #eef4ef; }
+  h1 { margin: 0 0 18px; }
+  h2 { margin: 0 0 12px; font-size: 1.1rem; }
+  main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(240px, 1fr); gap: 18px; }
+  section, aside { background: #182325; border: 1px solid #354447; border-radius: 12px; padding: 16px; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
+  button, select, input[type=number] { padding: 7px 10px; border: 1px solid #526162;
+    border-radius: 6px; background: #253335; color: inherit; font: inherit; }
+  input[type=number] { width: 5ch; }
+  button { cursor: pointer; touch-action: manipulation; }
+  button:hover, button:focus-visible { border-color: #81edbb; }
+  canvas { display: block; width: 100%; height: auto; border-radius: 6px; }
+  .drive { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  [hidden] { display: none !important; }
+  .hint { color: #b9c9c6; font-size: .9rem; }
+  .sensors { display: grid; gap: 12px; margin-bottom: 18px; }
+  .reading { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; margin: 8px 0; }
+  meter { grid-column: 1 / -1; width: 100%; accent-color: #81edbb; }
+  #message { min-height: 1.5em; color: #81edbb; }
+  @media (max-width: 720px) { body { padding: 12px; } main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>Disaster navigation</h1>
+<main>
+  <section aria-label="Navigation course">
+    <div class="controls">
+      <label data-sim>Course <select id="layout"></select></label>
+      <label data-sim>Seed <input id="seed" type="number" value="0" step="1"></label>
+      <button id="reset" data-sim>Reset course</button>
+      <label><input id="reveal" type="checkbox"> Show target</label>
+      <label data-sim><input id="hazardOverlay" type="checkbox"> Show hazard plume</label>
+    </div>
+    <canvas id="map" aria-label="Floor plan with robot position and sight rays"></canvas>
+    <div class="drive" aria-label="Drive controls" data-sim>
+      <button data-move="left">Turn left</button>
+      <button data-move="forward">Forward</button>
+      <button data-move="reverse">Reverse</button>
+      <button data-move="right">Turn right</button>
+    </div>
+    <div id="policyControls" class="drive" hidden>
+      <button id="runPolicy" aria-pressed="false">Run policy</button>
+      <button id="stepPolicy">Step policy</button>
+      <span id="policyName" class="hint"></span>
+    </div>
+    <div id="missionControls" class="drive" hidden>
+      <button id="help">Trigger Help</button>
+      <button id="halt">Stop robot</button>
+      <button id="resetMission">Re-arm at start mark</button>
+    </div>
+    <p class="hint" data-sim>Use the arrow keys or drive buttons. Follow the call for help and target odor while avoiding hazard odor.</p>
+    <p id="message" role="status">Connecting to the simulator…</p>
+  </section>
+  <aside>
+    <h2>Sensors</h2>
+    <div class="sensors" data-sim>
+      <label><input data-sensor="sight" type="checkbox" checked> Sight rays</label>
+      <label><input data-sensor="hearing" type="checkbox" checked> Hearing</label>
+      <label><input data-sensor="smell" type="checkbox" checked> Target smell</label>
+      <label><input data-sensor="hazard_smell" type="checkbox" checked> Hazard smell</label>
+      <button id="audio" aria-pressed="false">Enable speaker audio</button>
+    </div>
+    <div class="reading">Left ear <output id="leftValue"></output><meter id="left" max="1"></meter></div>
+    <div class="reading">Right ear <output id="rightValue"></output><meter id="right" max="1"></meter></div>
+    <div class="reading" data-sim>Target odor <output id="odorValue"></output><meter id="odor" max="1"></meter></div>
+    <div class="reading" data-sim>Hazard odor <output id="hazard_odorValue"></output><meter id="hazard_odor" max="1"></meter></div>
+    <p id="score" class="hint"></p>
+    <p id="cameraReading" class="hint" hidden></p>
+    <p id="exposure" class="hint" data-sim></p>
+    <p class="hint">Dark blocks are walls. Orange blocks are rubble.</p>
+  </aside>
+</main>
+<script>
+  const el = id => document.getElementById(id);
+  const canvas = el('map');
+  const ctx = canvas.getContext('2d');
+  const scale = 32;
+  const keys = {ArrowUp:'forward', ArrowDown:'reverse', ArrowLeft:'left', ArrowRight:'right'};
+  let frame, audio, callBuffer, callSource, playedCall, pan, volume;
+  let move = 'wait', busy = false, audioOn = false;
+  let policyRunning = false;
+
+  async function command(payload) {
+    try {
+      const response = await fetch('/api/command', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
+      });
+      const reply = await response.json();
+      if (!reply.ok) throw new Error(reply.error);
+      return true;
+    } catch (error) {
+      el('message').textContent = error.message;
+      return false;
+    }
+  }
+
+  function draw() {
+    const {floor, pose, observation, target} = frame;
+    canvas.width = floor[0].length * scale;
+    canvas.height = floor.length * scale;
+    ctx.scale(scale, scale);
+    floor.forEach((row, y) => [...row].forEach((cell, x) => {
+      ctx.fillStyle = {'#':'#354548', 'x':'#c57945', '.':'#233235'}[cell];
+      ctx.fillRect(x, y, 1, 1);
+      ctx.strokeStyle = '#26383a';
+      ctx.lineWidth = 0.025;
+      ctx.strokeRect(x, y, 1, 1);
+    }));
+    if (el('hazardOverlay').checked) {
+      for (const [x, y, concentration] of frame.hazard_field) {
+        ctx.fillStyle = 'rgba(255, 90, 111, ' + (.1 + concentration * .65) + ')';
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    if (target && (el('reveal').checked || frame.success)) {
+      ctx.fillStyle = '#ffce70';
+      ctx.beginPath();
+      const offset = frame.mission_state ? 0 : .5;
+      ctx.arc(target[0] + offset, target[1] + offset, .3, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    if (frame.path?.length > 1) {
+      ctx.strokeStyle = '#ffce70';
+      ctx.lineWidth = .06;
+      ctx.beginPath();
+      ctx.moveTo(...frame.path[0]);
+      frame.path.slice(1).forEach(point => ctx.lineTo(...point));
+      ctx.stroke();
+    }
+    if (!pose) return;
+    const [x, y, heading] = pose;
+    observation?.ranges?.forEach((distance, index) => {
+      const angle = heading + (index - 2) * Math.PI / 6;
+      ctx.strokeStyle = '#81edbb88';
+      ctx.lineWidth = .035;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + Math.cos(angle) * distance, y + Math.sin(angle) * distance);
+      ctx.stroke();
+    });
+    ctx.translate(x, y);
+    ctx.rotate(heading);
+    ctx.fillStyle = frame.live_status === 'wall_overlap' ? '#ff727f' : '#81edbb';
+    ctx.beginPath();
+    ctx.moveTo(.36, 0);
+    ctx.lineTo(-.25, -.22);
+    ctx.lineTo(-.25, .22);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function render(next) {
+    if (!frame || next.layout !== frame.layout || next.seed !== frame.seed) {
+      el('layout').replaceChildren(...(next.layouts ?? [next.layout]).map(name => new Option(name, name)));
+      el('layout').value = next.layout;
+      el('seed').value = next.seed;
+    }
+    frame = next;
+    document.querySelectorAll('[data-sim]').forEach(element => {
+      element.hidden = Boolean(next.live_status || next.mission_state);
+    });
+    el('missionControls').hidden = !next.mission_state;
+    el('cameraReading').hidden = next.observation?.target_visible === undefined;
+    const bearing = next.observation?.target_bearing_deg;
+    el('cameraReading').textContent = bearing == null ? 'Target outside camera view' :
+      'Target bearing ' + bearing.toFixed(1) + '° (positive right)';
+    el('policyControls').hidden = !next.policy;
+    el('policyName').textContent = next.policy;
+    if (next.success || next.expired) setPolicyRunning(false);
+    draw();
+    for (const name of ['left', 'right', 'odor', 'hazard_odor']) {
+      const reading = next.observation?.[name];
+      el(name).value = reading ?? 0;
+      el(name + 'Value').value = reading === undefined ? '—' : reading.toFixed(2);
+    }
+    document.querySelectorAll('[data-sensor]').forEach(input => {
+      input.checked = next.sensors.includes(input.dataset.sensor);
+    });
+    if (next.mission_state) {
+      el('help').disabled = next.mission_state !== 'armed';
+      el('resetMission').disabled = ['running','acquiring'].includes(next.mission_state);
+      el('message').textContent = next.mission_detail;
+      el('score').textContent = 'Estimated pose ' + next.pose.slice(0, 2)
+        .map(value => value.toFixed(2)).join(', ') + ' · ' + next.blocked + ' blocked moves';
+      el('cameraReading').textContent += ' · Odor ' + next.observation.odor.toFixed(2);
+      return;
+    }
+    if (next.live_status) {
+      const statuses = {
+        waiting: 'Waiting for measured pose and audio.',
+        stale: 'Tracking feed is stale. Readings are unavailable.',
+        wall_overlap: 'Measured robot footprint overlaps the virtual wall.',
+        ready: 'Receiving measured pose and audio.',
+      };
+      el('message').textContent = statuses[next.live_status];
+      el('score').textContent = next.pose ? 'Map pose ' + next.pose.slice(0, 2)
+        .map(value => value.toFixed(2)).join(', ') + ' · ' +
+        Math.round(next.pose[2] * 180 / Math.PI) + '°' : 'Live preview';
+      return;
+    }
+    el('score').textContent = next.seconds.toFixed(1) + ' s · ' + next.collisions + ' collisions';
+    el('exposure').textContent = 'Hazard exposure ' + next.hazard_exposure.toFixed(2);
+    el('message').textContent = next.success ? 'Target located.' :
+      next.expired ? 'Time limit reached. Reset to try again.' : 'Listening for a call for help';
+    updateAudio();
+  }
+
+  function updateAudio() {
+    if (!callBuffer || !frame) return;
+    const {left, right} = frame.observation;
+    const total = left + right;
+    const level = audioOn && !frame.success && !frame.expired ? total : 0;
+    volume.gain.setTargetAtTime(level, audio.currentTime, .025);
+    pan.pan.setTargetAtTime(total ? (right - left) / total : 0, audio.currentTime, .025);
+    const call = frame.episode + ':' + frame.call_index;
+    if (level > 0 && call !== playedCall) {
+      if (callSource) callSource.stop();
+      const source = audio.createBufferSource();
+      source.buffer = callBuffer;
+      source.connect(volume);
+      source.onended = () => {
+        source.disconnect();
+        if (callSource === source) callSource = undefined;
+      };
+      callSource = source;
+      playedCall = call;
+      source.start();
+    }
+  }
+
+  el('audio').onclick = async () => {
+    const button = el('audio');
+    button.disabled = true;
+    try {
+      if (!audio) {
+        audio = new AudioContext();
+        volume = audio.createGain();
+        pan = audio.createStereoPanner();
+        volume.gain.value = 0;
+        volume.connect(pan).connect(audio.destination);
+      }
+      await audio.resume();
+      if (!callBuffer) {
+        const wav = Uint8Array.from(atob('__HELP_CALL_WAV__'), byte => byte.charCodeAt(0));
+        callBuffer = await audio.decodeAudioData(wav.buffer);
+      }
+      audioOn = !audioOn;
+      button.setAttribute('aria-pressed', audioOn);
+      button.textContent = audioOn ? 'Mute speaker audio' : 'Enable speaker audio';
+      updateAudio();
+    } catch (error) {
+      button.textContent = 'Retry speaker audio';
+      button.title = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  function setPolicyRunning(running) {
+    policyRunning = running;
+    el('runPolicy').textContent = running ? 'Pause policy' : 'Run policy';
+    el('runPolicy').setAttribute('aria-pressed', running);
+  }
+  el('runPolicy').onclick = () => setPolicyRunning(!policyRunning);
+  el('help').onclick = () => command({action:'help'});
+  el('halt').onclick = () => command({action:'halt'});
+  el('resetMission').onclick = () => command({action:'reset_mission'});
+  el('stepPolicy').onclick = () => {
+    setPolicyRunning(false);
+    tick('policy');
+  };
+  el('reset').onclick = () => {
+    setPolicyRunning(false);
+    command({action:'reset', layout:el('layout').value, seed:el('seed').valueAsNumber});
+  };
+  el('reveal').onchange = () => { if (frame) draw(); };
+  el('hazardOverlay').onchange = () => { if (frame) draw(); };
+  document.querySelectorAll('[data-sensor]').forEach(input => {
+    input.onchange = () => command({action:'sensor', name:input.dataset.sensor, enabled:input.checked});
+  });
+  window.addEventListener('keydown', event => {
+    if (keys[event.key] && !event.target.closest('input, select, textarea')) {
+      event.preventDefault();
+      setPolicyRunning(false);
+      move = keys[event.key];
+    }
+  });
+  window.addEventListener('keyup', event => { if (keys[event.key] === move) move = 'wait'; });
+  window.addEventListener('blur', () => { move = 'wait'; });
+  document.querySelectorAll('[data-move]').forEach(button => {
+    button.onpointerdown = event => {
+      button.setPointerCapture(event.pointerId);
+      setPolicyRunning(false);
+      move = button.dataset.move;
+      if (frame && !busy) tick();
+    };
+    button.onlostpointercapture = () => { move = 'wait'; };
+    button.onclick = event => {
+      if (event.detail === 0 && frame && !busy) command({action:'step', move:button.dataset.move});
+    };
+  });
+  async function tick(action = policyRunning ? 'policy' : move) {
+    if (!frame || frame.live_status || frame.mission_state || busy ||
+        frame.success || frame.expired || document.hidden) return;
+    if (frame.policy && action === 'wait') return;
+    busy = true;
+    try {
+      if (!await command({action:'step', move:action})) setPolicyRunning(false);
+    }
+    finally { busy = false; }
+  }
+  setInterval(tick, 100);
+  const stream = new EventSource('/api/stream');
+  stream.onmessage = event => render(JSON.parse(event.data));
+  stream.onerror = () => {
+    frame = undefined;
+    setPolicyRunning(false);
+    if (audio) volume.gain.setTargetAtTime(0, audio.currentTime, .025);
+    el('message').textContent = 'Waiting for the simulator connection…';
+  };
+</script>
+</body>
+</html>

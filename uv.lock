@@ -15,6 +15,7 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "disaster-navigation",
     "dog-follow",
     "fly-compass",
     "fly-escape",
@@ -120,6 +121,25 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/15/8c/32e83f3635ae43a1863ef55b1be42ce58cee85fd13409bb8b197bca600b1/dbus_fast-5.2.0-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:cc171f8b0728626eba19ac5893cbf1a5a813120e6fd0440168ba013f941abeb8", size = 1644612, upload-time = "2026-10-02T13:41:27.943Z" },
     { url = "https://files.pythonhosted.org/packages/96/f4/13461600a4f019ff3b6eb285a6f992efcbe188b203defe7d0977634e231a/dbus_fast-5.2.0-cp315-cp315t-musllinux_1_2_riscv64.whl", hash = "sha256:5e8d93ca1b3d344c7ff5c4959e6d8ac2c6a0e794aef9d1606177647d537b7e99", size = 888703, upload-time = "2026-10-02T13:41:29.948Z" },
     { url = "https://files.pythonhosted.org/packages/bd/86/df2000ce91efb75104189fe41ffae517c6c8c1ba97f4160fa8322390f704/dbus_fast-5.2.0-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:e6f32672a446284b0d381349c91f6602356a4c017c1604fccbcc02347496be92", size = 1727655, upload-time = "2026-10-02T13:41:32.145Z" },
+]
+
+[[package]]
+name = "disaster-navigation"
+version = "0.1.0"
+source = { editable = "demos/disaster-navigation" }
+dependencies = [
+    { name = "fly-pursuit" },
+    { name = "flybrain-demo-api" },
+    { name = "flybrain-edge" },
+    { name = "flybrain-models" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fly-pursuit", editable = "demos/fly-pursuit" },
+    { name = "flybrain-demo-api", editable = "packages/flybrain-demo-api" },
+    { name = "flybrain-edge", editable = "packages/flybrain-edge" },
+    { name = "flybrain-models", editable = "packages/flybrain-models" },
 ]
 
 [[package]]
@@ -230,6 +250,7 @@ name = "flybrain"
 version = "0.0.1"
 source = { virtual = "." }
 dependencies = [
+    { name = "disaster-navigation" },
     { name = "dog-follow" },
     { name = "fly-compass" },
     { name = "fly-escape" },
@@ -251,6 +272,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "disaster-navigation", editable = "demos/disaster-navigation" },
     { name = "dog-follow", editable = "demos/dog-follow" },
     { name = "fly-compass", editable = "demos/fly-compass" },
     { name = "fly-escape", editable = "demos/fly-escape" },

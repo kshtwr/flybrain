@@ -95,6 +95,7 @@ def make_handler(
     on_command: Callable[[dict[str, Any]], dict[str, Any]],
     benchmark: Callable[[], dict[str, Any] | None] | None = None,
     page: bytes = b"",
+    local_commands: bool = False,
 ):
     """``page``: the HTML served at /. ``benchmark``: optional offline results for
     /api/benchmark (204 when it returns None)."""
@@ -175,6 +176,18 @@ def make_handler(
             if self.path != "/api/command":
                 self._send(404, b"not found", "text/plain")
                 return
+            if local_commands:
+                host, port = self.server.server_address[:2]
+                authority = f"{host}:{port}"
+                origin = self.headers.get("Origin")
+                if (
+                    self.headers.get("Host") != authority
+                    or origin not in (None, f"http://{authority}")
+                    or self.headers.get_content_type() != "application/json"
+                ):
+                    self.close_connection = True
+                    self._json({"ok": False, "error": "Expected a local JSON command."}, 403)
+                    return
             n = int(self.headers.get("Content-Length") or 0)
             if n > 10_000:
                 self._json({"ok": False, "error": "too large"}, 413)
@@ -200,11 +213,13 @@ class DashboardServer:
         host: str = "127.0.0.1",
         port: int = 0,
         page: bytes = b"",
+        *,
+        local_commands: bool = False,
     ):
         """port 0 picks a free port; read it back from ``url``."""
         self.hub = hub
         self.httpd = ThreadingHTTPServer(
-            (host, port), make_handler(hub, on_command, benchmark, page)
+            (host, port), make_handler(hub, on_command, benchmark, page, local_commands)
         )
         self.httpd.daemon_threads = True
         self.thread = threading.Thread(

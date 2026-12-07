@@ -506,3 +506,25 @@ tried. Not run: 14, 16, and anything with the power switch.
     on (`@FP on l=1 b=1;`). `XP~` again, with control off and lines on: no status line.
 18. `Xps~` -> `@FP off;` and `@FP auto 0;`. Power-cycle: no beeps, no movement. `XPs~` with the
     module on -> `@FP on ...;` and `@FP auto 0;`, the module stays on.
+## Camera rescue
+
+The rescue controller extends passive Fly Pursuit (`XP~`) with onboard
+decisions for the fixed **Camera rescue** course. The patcher also copies
+`flyRescue.h` and installs a voice hook when `VOICE` is enabled. Build as
+described below for the actual Bittle board. The AI Vision module P is
+independent of the legacy `CAMERA` (MU Vision) switch.
+
+- `XPNr~` resets the rescue controller and responds with `@FR reset;`.
+- `XPN<sequence><five ranges><odor><bearing>~` requests one action. The
+  fields are lowercase hexadecimal: one digit of sequence, two digits per
+  range in tenths of a grid cell, two digits of odor from 0 to 100, and three
+  digits of clockwise bearing in degrees plus 180 (`fff` for an invisible
+  target). Replies are `@FR <sequence> <action>;`, with `W/F/L/R/B` for
+  wait, forward, left, right, and reverse.
+- While rescue is armed, voice custom slot 6 emits `@FR help;`. The
+  runner consumes it as a trigger. Other voice gait requests are ignored
+  during the rescue session. `Xp~` stops the module and releases the hook.
+
+The controller runs the fly pursuit circuit on the ESP32. The host supplies
+virtual ranges and odor, checks clearance, and executes bounded gaits over
+the existing Bittle link. The firmware response itself never moves the legs.
